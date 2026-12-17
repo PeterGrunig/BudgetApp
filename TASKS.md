@@ -1,0 +1,94 @@
+# Personal Budget App — Task Board
+
+**Target:** 2 weeks / approximately 19 hours
+
+**Goal:** Record purchases from an iPhone through Telegram, categorize them with GPT, and track spending in a privately hosted dashboard on a Raspberry Pi 3.
+
+## Day 1 — Project setup (2 hours)
+
+- [ ] Create a private GitHub repository
+- [ ] Set up a Python virtual environment
+- [ ] Create a Telegram bot using BotFather
+- [ ] Create an OpenAI API project and key
+- [ ] Configure environment variables and `.gitignore`
+
+## Day 2 — Database (2 hours)
+
+- [ ] Create SQLite database
+- [ ] Define transaction and category tables
+- [ ] Implement adding, editing, and deleting expenses
+- [ ] Implement monthly spending queries
+- [ ] Test database operations
+
+## Day 3 — Telegram bot (2 hours)
+
+- [ ] Receive and respond to messages
+- [ ] Restrict access to your Telegram user ID
+- [ ] Connect bot to database
+- [ ] Implement expense confirmation
+- [ ] Implement `/undo` command
+
+## Day 4 — GPT integration (2 hours)
+
+- [ ] Connect to OpenAI Responses API
+- [ ] Define structured output schema
+- [ ] Pass valid budget categories to the model
+- [ ] Validate returned transaction data
+- [ ] Test 20 different purchase descriptions
+
+**Milestone:** Send a purchase from an iPhone, categorize it with GPT, save it in SQLite, and receive a Telegram confirmation.
+
+## Day 5 — Raspberry Pi deployment (1 hour)
+
+- [ ] Install dependencies on Pi
+- [ ] Clone GitHub repository
+- [ ] Configure Tailscale
+- [ ] Create systemd service
+- [ ] Configure database backups
+- [ ] Test purchases away from home
+
+**Milestone:** Start using the bot for real purchases.
+
+## Days 6–9 — Web dashboard (4 hours)
+
+- [ ] Set up FastAPI and Jinja2
+- [ ] Build transaction history page
+- [ ] Add spending breakdown charts
+- [ ] Add month selection
+- [ ] Implement transaction editing
+- [ ] Make dashboard mobile friendly
+
+## Days 10–12 — Budgeting features (3 hours)
+
+- [ ] Create monthly category budgets
+- [ ] Add recurring expenses
+- [ ] Add recurring income
+- [ ] Implement scheduled transaction generation
+- [ ] Calculate remaining budgets and projected savings
+
+## Days 13–14 — Refinement (3 hours)
+
+- [ ] Review real transactions
+- [ ] Improve categorization prompt
+- [ ] Test service recovery after reboot
+- [ ] Test duplicate prevention
+- [ ] Test database backup and restore
+- [ ] Improve dashboard appearance
+
+## Future backlog (not part of version 1)
+
+- [ ] Add Apple Shortcuts for quick expense entry
+- [ ] Collect original messages and corrected categories as training data
+- [ ] Train a local Naive Bayes classifier
+- [ ] Compare classifier accuracy, latency, and memory usage against GPT
+- [ ] Deploy local classifier on the Pi
+- [ ] Use GPT as a fallback for low-confidence predictions
+
+## Implementation notes
+
+- Store money as integer cents, not floating-point values.
+- Keep API keys and the database out of Git.
+- Keep the GPT model configurable through environment variables.
+- Use Telegram long polling and private Tailscale access rather than public port forwarding.
+- Keep expense entry under five seconds; use an uncategorized category when appropriate.
+- Treat the schedule as an estimate, not a deadline.
