@@ -9,13 +9,13 @@
 - [x] Create a private GitHub repository
 - [x] Set up a Python virtual environment
 - [x] Create a Telegram bot using BotFather
-- [ ] Create an OpenAI API project and key
-- [ ] Configure environment variables and `.gitignore`
+- [x] Create an OpenAI API project and key
+- [x] Configure environment variables and `.gitignore`
 
 ## Day 2 — Database (2 hours)
 
-- [ ] Create SQLite database
-- [ ] Define transaction and category tables
+- [x] Create SQLite database
+- [x] Define transaction and category tables
 - [ ] Implement adding, editing, and deleting expenses
 - [ ] Implement monthly spending queries
 - [ ] Test database operations

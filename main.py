@@ -12,6 +12,9 @@ from telegram.ext import (
 load_dotenv()
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
+USER_ID = int(os.environ["TELEGRAM_USER_ID"])
+
+AUTHORIZED = filters.User(user_id=USER_ID) & filters.ChatType.PRIVATE
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -30,14 +33,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def main():
     app = Application.builder().token(TOKEN).build()
 
-    app.add_handler(CommandHandler("start", start))
     app.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message)
+        CommandHandler("start", start, filters=AUTHORIZED)
+    )
+
+    app.add_handler(
+        MessageHandler(
+            AUTHORIZED & filters.TEXT & ~filters.COMMAND,
+            handle_message
+        )
     )
 
     print("Starting budget bot...")
     app.run_polling()
-
 
 if __name__ == "__main__":
     main()
