@@ -1,0 +1,80 @@
+from datetime import date
+
+import pytest
+
+from services.categories import (add_category, delete_category, get_categories,
+                                 get_category, get_category_by_name, rename_category)
+from services.transactions import (add_transaction, delete_transaction, get_monthly_total,
+                                   get_spending_by_category, get_transaction,
+                                   get_transactions, get_transactions_by_month,
+                                   update_transaction)
+
+
+def test_category_functions(db):
+    cid = add_category("Food")
+    assert get_category(cid) == {"id": cid, "name": "Food"}
+    assert get_category_by_name("Food") == {"id": cid, "name": "Food"}
+    assert get_category_by_name("Missing") is None
+    assert get_categories() == [{"id": cid, "name": "Food"}]
+    assert rename_category(cid, "Dining") is True
+    assert get_category(cid)["name"] == "Dining"
+    assert rename_category(999, "Nope") is False
+    assert delete_category(cid) is True
+    assert delete_category(cid) is False
+    assert get_category(cid) is None
+
+
+def test_add_get_delete_transaction(db):
+    cid = add_category("Food")
+    tid = add_transaction(1250, "Lunch", cid, date(2026, 3, 2), original_message="lunch")
+    tx = get_transaction(tid)
+    assert tx["amount_cents"] == 1250
+    assert tx["description"] == "Lunch"
+    assert tx["date"] == "2026-03-02"
+    assert tx["type"] == "expense"
+    assert tx["original_message"] == "lunch"
+    assert tx["created_at"]
+    assert get_transactions() == [tx]
+    assert delete_transaction(tid) is True
+    assert delete_transaction(tid) is False
+    assert get_transaction(tid) is None
+    assert get_transactions() == []
+
+
+@pytest.mark.parametrize("amount,category", [(0, 1), (100, 999)])
+def test_add_transaction_rejects_invalid_data(db, amount, category):
+    if category != 999:
+        add_category("Food")
+    with pytest.raises(ValueError):
+        add_transaction(amount, "Bad", category, date.today())
+
+
+def test_update_transaction(db):
+    first = add_category("Food")
+    second = add_category("Home")
+    tid = add_transaction(100, "Old", first, date(2026, 3, 1))
+    assert update_transaction(tid, 250, "New", second, date(2026, 3, 4), "income")
+    tx = get_transaction(tid)
+    assert (tx["amount_cents"], tx["description"], tx["category_id"], tx["date"], tx["type"]) == (
+        250, "New", second, "2026-03-04", "income")
+    assert update_transaction(999, description="none") is False
+    with pytest.raises(ValueError):
+        update_transaction(tid, amount_cents=0)
+    with pytest.raises(ValueError):
+        update_transaction(tid, category_id=999)
+
+
+def test_monthly_queries(db):
+    food = add_category("Food")
+    home = add_category("Home")
+    add_transaction(100, "Jan", food, date(2026, 1, 31))
+    add_transaction(250, "Feb food", food, date(2026, 2, 1))
+    add_transaction(500, "Feb home", home, date(2026, 2, 28))
+    add_transaction(900, "Income", home, date(2026, 2, 15), "income")
+    assert [tx["description"] for tx in get_transactions_by_month(2026, 2)] == [
+        "Feb food", "Income", "Feb home"]
+    assert get_monthly_total(2026, 2) == 750
+    assert get_spending_by_category(2026, 2) == {"Food": 250, "Home": 500}
+    assert get_transactions_by_month(2026, 3) == []
+    with pytest.raises(ValueError):
+        get_transactions_by_month(2026, 13)

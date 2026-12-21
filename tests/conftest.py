@@ -1,0 +1,19 @@
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.database import Base
+from app.models import Category, Transaction  # noqa: F401
+import services.categories as categories
+import services.transactions as transactions
+
+
+@pytest.fixture
+def db(monkeypatch):
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(categories, "SessionLocal", factory)
+    monkeypatch.setattr(transactions, "SessionLocal", factory)
+    yield factory
+    engine.dispose()
