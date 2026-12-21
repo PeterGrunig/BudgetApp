@@ -16,16 +16,17 @@
 
 - [x] Create SQLite database
 - [x] Define transaction and category tables
-- [ ] Implement adding, editing, and deleting expenses
-- [ ] Implement monthly spending queries
-- [ ] Test database operations
+- [x] Implement adding, editing, and deleting expenses
+- [x] Implement monthly spending queries
+- [x] Test database operations
 
 ## Day 3 — Telegram bot (2 hours)
 
-- [ ] Receive and respond to messages
-- [ ] Restrict access to your Telegram user ID
-- [ ] Connect bot to database
-- [ ] Implement expense confirmation
+- [x] Receive and respond to commands
+- [x] Restrict commands to configured Telegram user ID and private chats
+- [x] Connect bot to database service layer
+- [x] Implement expense confirmation after commit
+- [x] List categories and recent transactions; delete by transaction ID
 - [ ] Implement `/undo` command
 
 ## Day 4 — GPT integration (2 hours)

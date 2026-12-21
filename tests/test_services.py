@@ -2,9 +2,9 @@ from datetime import date
 
 import pytest
 
-from services.categories import (add_category, delete_category, get_categories,
+from app.services.categories import (add_category, delete_category, get_categories,
                                  get_category, get_category_by_name, rename_category)
-from services.transactions import (add_transaction, delete_transaction, get_monthly_total,
+from app.services.transactions import (add_transaction, delete_transaction, get_monthly_total,
                                    get_spending_by_category, get_transaction,
                                    get_transactions, get_transactions_by_month,
                                    update_transaction)

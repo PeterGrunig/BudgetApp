@@ -4,8 +4,8 @@ from sqlalchemy.orm import sessionmaker
 
 from app.database import Base
 from app.models import Category, Transaction  # noqa: F401
-import services.categories as categories
-import services.transactions as transactions
+import app.services.categories as categories
+import app.services.transactions as transactions
 
 
 @pytest.fixture
