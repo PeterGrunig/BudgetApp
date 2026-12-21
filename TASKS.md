@@ -8,7 +8,7 @@
 
 - [x] Create a private GitHub repository
 - [x] Set up a Python virtual environment
-- [ ] Create a Telegram bot using BotFather
+- [x] Create a Telegram bot using BotFather
 - [ ] Create an OpenAI API project and key
 - [ ] Configure environment variables and `.gitignore`
 
