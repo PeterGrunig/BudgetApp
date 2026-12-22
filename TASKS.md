@@ -31,11 +31,12 @@
 
 ## Day 4 — GPT integration (2 hours)
 
-- [ ] Connect to OpenAI Responses API
-- [ ] Define structured output schema
-- [ ] Pass valid budget categories to the model
-- [ ] Validate returned transaction data
-- [ ] Test 20 different purchase descriptions
+- [x] Connect to OpenAI Responses API with Structured Outputs
+- [x] Define and validate structured transaction output
+- [x] Pass database category IDs, names, and descriptions dynamically
+- [x] Add persistent user-confirmed category preferences
+- [x] Add a separate real-API categorization evaluation script
+- [ ] Evaluate 20 purchase descriptions against the live API
 
 **Milestone:** Send a purchase from an iPhone, categorize it with GPT, save it in SQLite, and receive a Telegram confirmation.
 

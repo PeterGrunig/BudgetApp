@@ -7,6 +7,7 @@ from telegram.ext import ContextTypes
 
 from app.services.ai import parse_message
 from app.services.categories import get_categories
+from app.services.category_preferences import get_category_preferences
 from app.services.transactions import add_transaction, add_transactions_once, delete_transaction, get_transactions
 
 logger = logging.getLogger(__name__)
@@ -123,7 +124,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if not categories:
             raise RuntimeError("No categories configured")
         stage = "AI parsing"
-        parsed = await parse_message(message.text, categories, date.today())
+        preferences = get_category_preferences()
+        parsed = await parse_message(message.text, categories, date.today(), preferences)
         if parsed.clarification:
             await message.reply_text(parsed.clarification)
             return

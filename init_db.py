@@ -1,10 +1,11 @@
 from sqlalchemy import select
 
-from app.database import Base, engine, SessionLocal
+from app.database import initialize_database, SessionLocal
 from app.models import Category, Transaction
+from app.services.categories import CATEGORY_DESCRIPTIONS
 
 
-Base.metadata.create_all(engine)
+initialize_database()
 
 categories = [
     "Groceries",
@@ -28,7 +29,7 @@ with SessionLocal() as session:
         )
 
         if existing is None:
-            session.add(Category(name=name))
+            session.add(Category(name=name, description=CATEGORY_DESCRIPTIONS.get(name, "")))
 
     session.commit()
 

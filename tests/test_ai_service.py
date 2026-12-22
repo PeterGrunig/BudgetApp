@@ -23,6 +23,20 @@ async def test_parse_message_structured_output(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_category_descriptions_and_preferences_are_sent(monkeypatch):
+    parsed = ParsedMessage(clarification="Please resend the full transaction.")
+    call = AsyncMock(return_value=SimpleNamespace(status="completed", output_parsed=parsed))
+    monkeypatch.setattr(ai, "AsyncOpenAI", lambda **kwargs: SimpleNamespace(responses=SimpleNamespace(parse=call)))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_MODEL", "test-model")
+    await ai.parse_message("lego", [{"id": 8, "name": "Hobbies", "description": "Personal projects"}],
+                          date.today(), [{"normalized_description": "lego", "category_id": 8}])
+    prompt = call.await_args.kwargs["input"]
+    assert "8: Hobbies — Personal projects" in prompt
+    assert "lego => category ID 8" in prompt
+
+
+@pytest.mark.asyncio
 async def test_parse_message_incomplete_or_refusal(monkeypatch):
     monkeypatch.setattr(ai, "AsyncOpenAI", lambda **kwargs: SimpleNamespace(responses=SimpleNamespace(
         parse=AsyncMock(return_value=SimpleNamespace(status="incomplete", output_parsed=None)))))

@@ -4,13 +4,13 @@ from dotenv import load_dotenv
 from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
 from app.bot import handlers
-from app.database import Base, engine
+from app.database import initialize_database
 from app import models  # noqa: F401 - register all ORM tables before create_all
 
 
 def build_application(token: str | None = None, authorized_user_id: int | None = None) -> Application:
     load_dotenv()
-    Base.metadata.create_all(engine)
+    initialize_database()
     token = token or os.environ["TELEGRAM_BOT_TOKEN"]
     authorized_user_id = authorized_user_id or int(os.environ["TELEGRAM_USER_ID"])
     app = Application.builder().token(token).build()

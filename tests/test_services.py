@@ -12,10 +12,10 @@ from app.services.transactions import (add_transaction, delete_transaction, get_
 
 def test_category_functions(db):
     cid = add_category("Food")
-    assert get_category(cid) == {"id": cid, "name": "Food"}
-    assert get_category_by_name("Food") == {"id": cid, "name": "Food"}
+    assert get_category(cid) == {"id": cid, "name": "Food", "description": ""}
+    assert get_category_by_name("Food") == {"id": cid, "name": "Food", "description": ""}
     assert get_category_by_name("Missing") is None
-    assert get_categories() == [{"id": cid, "name": "Food"}]
+    assert get_categories() == [{"id": cid, "name": "Food", "description": ""}]
     assert rename_category(cid, "Dining") is True
     assert get_category(cid)["name"] == "Dining"
     assert rename_category(999, "Nope") is False

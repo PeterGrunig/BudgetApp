@@ -11,6 +11,7 @@ class Category(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(50), unique=True)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     color: Mapped[str] = mapped_column(
         String(7), default="#64748b"
     )
@@ -45,3 +46,16 @@ class ProcessedTelegramMessage(Base):
     chat_id: Mapped[int]
     message_id: Mapped[int]
     __table_args__ = (UniqueConstraint("chat_id", "message_id"),)
+
+
+class CategoryPreference(Base):
+    __tablename__ = "category_preferences"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    normalized_description: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id", ondelete="CASCADE"))
+    usage_count: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc),
+                                                  onupdate=lambda: datetime.now(timezone.utc))
+    category: Mapped[Category] = relationship()
