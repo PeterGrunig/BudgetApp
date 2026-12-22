@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.bot import handlers
+from app.schemas import ParsedMessage, ParsedTransaction
 
 
 def make_context(args=(), user_id=42):
@@ -74,3 +75,41 @@ async def test_recent_and_delete(db, monkeypatch):
     assert "Deleted transaction 12" in update.effective_message.reply_text.await_args.args[0]
     await handlers.delete_command(update, make_context(("999",)))
     assert "not found" in update.effective_message.reply_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_natural_language_multiple_and_duplicate(db, monkeypatch):
+    from app.services.categories import add_category
+    from app.services.transactions import get_transactions
+    uncategorized = add_category("Uncategorized")
+    parsed = ParsedMessage(transactions=[
+        ParsedTransaction(amount_cents=100, description="Tea", category_id=uncategorized,
+                          transaction_date=date.today(), transaction_type="expense"),
+        ParsedTransaction(amount_cents=200, description="Refund", category_id=999,
+                          transaction_date=date.today(), transaction_type="income"),
+    ])
+    monkeypatch.setattr(handlers, "parse_message", AsyncMock(return_value=parsed))
+    update = make_update()
+    update.effective_message.text = "Tea and refund"
+    update.effective_message.chat_id = 12
+    update.effective_message.message_id = 34
+    await handlers.handle_message(update, make_context())
+    await handlers.handle_message(update, make_context())
+    rows = get_transactions()
+    assert len(rows) == 2
+    assert {row["category_id"] for row in rows} == {uncategorized}
+    assert update.effective_message.reply_text.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_missing_amount_clarifies_and_api_failure_is_safe(db, monkeypatch):
+    from app.services.categories import add_category
+    add_category("Uncategorized")
+    update = make_update()
+    update.effective_message.text = "I bought lunch"
+    monkeypatch.setattr(handlers, "parse_message", AsyncMock(return_value=ParsedMessage(clarification="How much was it?")))
+    await handlers.handle_message(update, make_context())
+    assert update.effective_message.reply_text.await_args.args == ("How much was it?",)
+    monkeypatch.setattr(handlers, "parse_message", AsyncMock(side_effect=RuntimeError("api key should not leak")))
+    await handlers.handle_message(update, make_context())
+    assert "try again" in update.effective_message.reply_text.await_args.args[0]

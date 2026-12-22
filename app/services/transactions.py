@@ -1,6 +1,6 @@
 from datetime import date
 from app.database import SessionLocal
-from app.models import Transaction, Category
+from app.models import Transaction, Category, ProcessedTelegramMessage
 from sqlalchemy import select
 from sqlalchemy import func
 
@@ -95,6 +95,31 @@ def get_transactions() -> list[dict]:
             }
             for tx in transactions
         ]
+
+
+def add_transactions_once(chat_id: int, message_id: int, rows: list[dict], original_message: str) -> list[int] | None:
+    """Save all parsed rows and their Telegram deduplication key in one commit."""
+    with SessionLocal() as session:
+        existing = session.scalar(select(ProcessedTelegramMessage).where(
+            ProcessedTelegramMessage.chat_id == chat_id,
+            ProcessedTelegramMessage.message_id == message_id,
+        ))
+        if existing:
+            return None
+        category_ids = {row["category_id"] for row in rows}
+        valid_ids = set(session.scalars(select(Category.id).where(Category.id.in_(category_ids))).all())
+        if valid_ids != category_ids:
+            raise ValueError("Invalid category ID")
+        if not rows:
+            raise ValueError("No transactions to save")
+        session.add(ProcessedTelegramMessage(chat_id=chat_id, message_id=message_id))
+        transactions = [Transaction(category_id=row["category_id"], amount_cents=row["amount_cents"],
+                                    description=row["description"], date=row["transaction_date"],
+                                    type=row["transaction_type"], original_message=original_message)
+                        for row in rows]
+        session.add_all(transactions)
+        session.commit()
+        return [transaction.id for transaction in transactions]
 
 
 def update_transaction(transaction_id: int, amount_cents: int | None = None,

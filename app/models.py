@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import ForeignKey, String, Text
+from sqlalchemy import ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -36,3 +36,12 @@ class Transaction(Base):
     )
 
     category: Mapped[Category] = relationship()
+
+
+class ProcessedTelegramMessage(Base):
+    __tablename__ = "processed_telegram_messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    chat_id: Mapped[int]
+    message_id: Mapped[int]
+    __table_args__ = (UniqueConstraint("chat_id", "message_id"),)

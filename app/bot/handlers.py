@@ -1,11 +1,15 @@
 from datetime import date
 from decimal import Decimal, InvalidOperation
+import logging
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from app.services.ai import parse_message
 from app.services.categories import get_categories
-from app.services.transactions import add_transaction, delete_transaction, get_transactions
+from app.services.transactions import add_transaction, add_transactions_once, delete_transaction, get_transactions
+
+logger = logging.getLogger(__name__)
 
 
 def _authorized(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -103,3 +107,58 @@ async def delete_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.effective_message.reply_text(f"Deleted transaction {transaction_id}.")
     else:
         await update.effective_message.reply_text("Transaction not found.")
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _authorized(update, context):
+        logger.warning("Ignored text message from unauthorized user or non-private chat")
+        return
+    message = update.effective_message
+    if message is None or not message.text:
+        logger.warning("Ignored Telegram update without text message")
+        return
+    stage = "category lookup"
+    try:
+        categories = get_categories()
+        if not categories:
+            raise RuntimeError("No categories configured")
+        stage = "AI parsing"
+        parsed = await parse_message(message.text, categories, date.today())
+        if parsed.clarification:
+            await message.reply_text(parsed.clarification)
+            return
+        if not parsed.transactions:
+            await message.reply_text("I couldn’t identify a completed transaction. Include an amount and what it was for.")
+            return
+        stage = "output validation"
+        category_ids = {category["id"] for category in categories}
+        uncategorized_id = next((category["id"] for category in categories
+                                 if category["name"].casefold() == "uncategorized"), None)
+        rows = []
+        for item in parsed.transactions:
+            row = item.model_dump()
+            if row["amount_cents"] <= 0 or not row["description"].strip():
+                raise ValueError("Invalid amount or description")
+            if row["category_id"] not in category_ids:
+                if uncategorized_id is None:
+                    raise ValueError("AI returned an unknown category and Uncategorized is unavailable")
+                logger.warning("AI returned unknown category; using Uncategorized")
+                row["category_id"] = uncategorized_id
+            rows.append(row)
+        stage = "atomic database save"
+        ids = add_transactions_once(message.chat_id, message.message_id, rows, message.text)
+        if ids is None:
+            logger.info("Skipped duplicate Telegram message")
+            return
+        logger.info("Saved %s transaction(s) from Telegram message", len(ids))
+        await message.reply_text("Recorded transaction" + ("s " if len(ids) != 1 else " ") +
+                                 ", ".join(f"#{transaction_id}" for transaction_id in ids) + ".")
+    except Exception as exc:
+        reason = getattr(exc, "orig", None)
+        if reason is not None:
+            logger.error("Could not process Telegram transaction message: stage=%s error_type=%s database_reason=%s",
+                         stage, type(exc).__name__, str(reason))
+        else:
+            logger.error("Could not process Telegram transaction message: stage=%s error_type=%s",
+                         stage, type(exc).__name__)
+        await message.reply_text("I couldn’t process that message. Please try again or use /help.")
