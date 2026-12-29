@@ -141,6 +141,7 @@ def remove_transaction(transaction_id: int):
 def settings_page(request: Request):
     return render(request, "settings.html", page="settings",
                   categories=category_service.get_categories(),
+                  archived_categories=category_service.get_archived_categories(),
                   preferences=preference_service.get_category_preferences())
 
 
@@ -162,8 +163,11 @@ def update_category(category_id: int, name: str = Form(...), description: str = 
     name = name.strip()
     if not name or len(name) > 50 or not _valid_color(color):
         raise HTTPException(400, "Enter a category name and valid color")
-    if not category_service.rename_category(category_id, name, description.strip()):
-        raise HTTPException(404, "Category not found")
+    try:
+        if not category_service.rename_category(category_id, name, description.strip()):
+            raise HTTPException(404, "Category not found")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     category_service.update_category_color(category_id, color)
     return RedirectResponse("/settings", status_code=303)
 
@@ -177,6 +181,13 @@ def remove_category(category_id: int):
     except SQLAlchemyError as exc:
         raise HTTPException(400, "Category could not be deleted") from exc
     if not deleted:
+        raise HTTPException(404, "Category not found")
+    return RedirectResponse("/settings", status_code=303)
+
+
+@router.post("/settings/categories/{category_id}/restore", dependencies=[Depends(csrf_valid)])
+def restore_category(category_id: int):
+    if not category_service.restore_category(category_id):
         raise HTTPException(404, "Category not found")
     return RedirectResponse("/settings", status_code=303)
 

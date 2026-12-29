@@ -6,18 +6,19 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from app.services.ai import parse_message
-from app.services.budgets import (get_budget_settings, get_category_budgets,
+from app.services.budgets import (get_budget_settings, get_budget_status, get_category_budgets,
                                   get_current_period, get_period_for_date,
-                                  get_period_summary)
+                                  get_period_summary, get_local_today)
 from app.services.categories import get_categories
 from app.services.category_preferences import get_category_preferences
-from app.services.transactions import add_transaction, add_transactions_once, delete_transaction, get_transactions
+from app.services.transactions import (add_transaction, add_transactions_once, delete_transaction,
+    delete_transaction_by_undo_token, get_transaction, get_transactions)
 
 logger = logging.getLogger(__name__)
 
 
 def _today() -> date:
-    return date.today()
+    return get_local_today()
 
 
 def _authorized(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -141,11 +142,14 @@ def _long_date(day: date) -> str:
     return day.strftime("%b %d, %Y").replace(" 0", " ")
 
 
-def _undo_markup(transaction_ids: list[int]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"Undo #{transaction_id}", callback_data=f"undo:{transaction_id}")]
-        for transaction_id in transaction_ids
-    ])
+def _undo_markup(transaction_ids: list[int]) -> InlineKeyboardMarkup | None:
+    buttons = []
+    for transaction_id in transaction_ids:
+        row = get_transaction(transaction_id)
+        if row and row.get("undo_token"):
+            buttons.append([InlineKeyboardButton(f"Undo #{transaction_id}",
+                                                 callback_data=f"undo:{row['undo_token']}")])
+    return InlineKeyboardMarkup(buttons) if buttons else None
 
 
 def _budget_lines(rows: list[dict]) -> list[str]:
@@ -160,6 +164,8 @@ def _budget_lines(rows: list[dict]) -> list[str]:
         logger.warning("Budget confirmation lookup failed: stage=settings error_type=%s",
                        type(exc).__name__)
         return ["Budget remaining is temporarily unavailable."]
+    if settings.get("budget_status") != "active":
+        return []
 
     before_tracking = [row for row in expenses
                        if row["transaction_date"] < settings["tracking_start_date"]]
@@ -245,11 +251,19 @@ async def budget_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
     try:
         settings = get_budget_settings()
+        status = get_budget_status()
     except Exception as exc:
         logger.warning("Budget command lookup failed: stage=settings error_type=%s", type(exc).__name__)
         await update.effective_message.reply_text("Budget information is temporarily unavailable.")
         return
     today = _today()
+    if status["status"] == "inactive":
+        await update.effective_message.reply_text("Budgeting has not been activated yet.")
+        return
+    if status["status"] == "scheduled" and today < settings["tracking_start_date"]:
+        await update.effective_message.reply_text(
+            f"Budgeting is scheduled to start {_long_date(settings['tracking_start_date'])}.")
+        return
     if today < settings["tracking_start_date"]:
         await update.effective_message.reply_text(
             f"Budget tracking starts {_long_date(settings['tracking_start_date'])}. "
@@ -317,12 +331,11 @@ async def undo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     query = update.callback_query
     if query is None or not query.data or not query.data.startswith("undo:"):
         return
-    try:
-        transaction_id = int(query.data.split(":", 1)[1])
-    except ValueError:
+    token = query.data.split(":", 1)[1]
+    if len(token) != 32 or any(char not in "0123456789abcdef" for char in token):
         await query.answer("Invalid undo request.", show_alert=True)
         return
-    if delete_transaction(transaction_id):
+    if delete_transaction_by_undo_token(token):
         await query.answer("Transaction removed.")
         remaining_rows = []
         markup = getattr(query.message, "reply_markup", None)

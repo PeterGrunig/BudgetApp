@@ -91,6 +91,19 @@
 - [x] Test three-period funding, historical corrections, missed periods, reset behavior, and fresh initialization
 - [x] Document funding and data-management service interfaces
 
+## Pre-dashboard correctness and activation
+
+- [x] Add inactive, scheduled, and active budget lifecycle with atomic, idempotent activation
+- [x] Preview opening funding and optional pre-activation transaction history before activation
+- [x] Preserve disabled category envelopes and reconcile individual and aggregate balances
+- [x] Remove implicit default allocation seeding from startup and normal reads
+- [x] Archive categories that have financial history; protect Income and Uncategorized
+- [x] Replace reusable integer-ID Undo callback data with persistent transaction tokens
+- [x] Coordinate backup and destructive resets with SQLite cross-process write reservation
+- [x] Add deterministic activation, rollover, migration, archival, and funding reconciliation regressions
+- [x] Document budget service interfaces for dashboard work
+- [ ] Build budget dashboard views
+
 ## Future backlog (not part of version 1)
 
 - [ ] Add Apple Shortcuts for quick expense entry

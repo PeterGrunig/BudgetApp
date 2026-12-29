@@ -1,7 +1,7 @@
 from app.database import SessionLocal
 from app.models import (BudgetAllocation, Category, CategoryBudget,
-                        CategoryPreference, Transaction)
-from sqlalchemy import delete, select, update
+                        CategoryPreference, Transaction, BudgetSettings)
+from sqlalchemy import delete, select
 
 
 CATEGORY_DESCRIPTIONS = {
@@ -25,6 +25,10 @@ def add_category(name: str, description: str | None = None, color: str = "#64748
         category = Category(name=name, description=description if description is not None else CATEGORY_DESCRIPTIONS.get(name, ""), color=color)
         session.add(category)
         session.commit()
+        settings = session.get(BudgetSettings, 1)
+        if settings is not None and settings.auto_seed_defaults and name.casefold() != "income":
+            session.add(CategoryBudget(category_id=category.id, allocation_cents=10_000, active=True))
+            session.commit()
         return category.id
 
 
@@ -61,7 +65,7 @@ def get_category_by_name(name: str) -> dict | None:
 def get_categories() -> list[dict]:
     with SessionLocal() as session:
         categories = session.scalars(
-            select(Category)
+            select(Category).where(Category.archived.is_(False))
         ).all()
 
         return [
@@ -74,12 +78,21 @@ def get_categories() -> list[dict]:
         ]
 
 
+def get_archived_categories() -> list[dict]:
+    with SessionLocal() as session:
+        rows = session.scalars(select(Category).where(Category.archived.is_(True)).order_by(Category.name)).all()
+        return [{"id": item.id, "name": item.name, "description": item.description,
+                 "color": item.color} for item in rows]
+
+
 def rename_category(category_id: int, name: str, description: str | None = None) -> bool:
     with SessionLocal() as session:
         category = session.scalar(
             select(Category).where(Category.id == category_id)
         )
         if category:
+            if category.name.casefold() in {"income", "uncategorized"} or name.strip().casefold() in {"income", "uncategorized"}:
+                raise ValueError("System categories cannot be renamed")
             category.name = name
             if description is not None:
                 category.description = description
@@ -90,11 +103,7 @@ def rename_category(category_id: int, name: str, description: str | None = None)
 
 
 def delete_category(category_id: int) -> bool:
-    """Delete a category without discarding its transactions or budget history.
-
-    Transactions and saved allocations move into Uncategorized. That reserved
-    category cannot itself be deleted.
-    """
+    """Hard-delete categories without history; archive categories with history."""
     with SessionLocal.begin() as session:
         category = session.scalar(
             select(Category).where(Category.id == category_id)
@@ -102,58 +111,29 @@ def delete_category(category_id: int) -> bool:
         if category is None:
             return False
 
-        if category.name.casefold() == "uncategorized":
-            raise ValueError("The Uncategorized category cannot be deleted")
+        if category.name.casefold() in {"income", "uncategorized"}:
+            raise ValueError("System categories cannot be deleted")
+        has_history = (session.scalar(select(Transaction.id).where(Transaction.category_id == category_id).limit(1))
+            or session.scalar(select(BudgetAllocation.id).where(BudgetAllocation.category_id == category_id).limit(1)))
+        if has_history:
+            category.archived = True
+            session.execute(delete(CategoryPreference).where(CategoryPreference.category_id == category_id))
+            budget = session.scalar(select(CategoryBudget).where(CategoryBudget.category_id == category_id))
+            if budget:
+                budget.active = False
+        else:
+            session.execute(delete(CategoryPreference).where(CategoryPreference.category_id == category_id))
+            session.execute(delete(CategoryBudget).where(CategoryBudget.category_id == category_id))
+            session.delete(category)
+        return True
 
-        uncategorized = session.scalar(
-            select(Category).where(Category.name.ilike("uncategorized"))
-        )
-        if uncategorized is None:
-            uncategorized = Category(
-                name="Uncategorized",
-                description=CATEGORY_DESCRIPTIONS["Uncategorized"],
-            )
-            session.add(uncategorized)
-            session.flush()
 
-        session.execute(update(Transaction).where(
-            Transaction.category_id == category_id
-        ).values(category_id=uncategorized.id))
-        session.execute(delete(CategoryPreference).where(
-            CategoryPreference.category_id == category_id
-        ))
-
-        source_budget = session.scalar(
-            select(CategoryBudget).where(CategoryBudget.category_id == category_id)
-        )
-        target_budget = session.scalar(
-            select(CategoryBudget).where(CategoryBudget.category_id == uncategorized.id)
-        )
-        if source_budget is not None:
-            if target_budget is None:
-                source_budget.category_id = uncategorized.id
-            else:
-                target_budget.allocation_cents += source_budget.allocation_cents
-                target_budget.active = target_budget.active or source_budget.active
-                session.delete(source_budget)
-
-        source_allocations = session.scalars(
-            select(BudgetAllocation).where(BudgetAllocation.category_id == category_id)
-        ).all()
-        for source_allocation in source_allocations:
-            target_allocation = session.scalar(
-                select(BudgetAllocation).where(
-                    BudgetAllocation.period_id == source_allocation.period_id,
-                    BudgetAllocation.category_id == uncategorized.id,
-                )
-            )
-            if target_allocation is None:
-                source_allocation.category_id = uncategorized.id
-            else:
-                target_allocation.allocation_cents += source_allocation.allocation_cents
-                session.delete(source_allocation)
-
-        session.delete(category)
+def restore_category(category_id: int) -> bool:
+    with SessionLocal.begin() as session:
+        category = session.get(Category, category_id)
+        if category is None:
+            return False
+        category.archived = False
         return True
 
 

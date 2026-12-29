@@ -3,7 +3,7 @@ from datetime import date, timedelta
 import pytest
 from sqlalchemy import select
 
-from app.models import BudgetPeriod, BudgetAllocation, Category
+from app.models import BudgetPeriod, BudgetAllocation, Category, BudgetSettings
 from app.services.categories import add_category
 from app.services.transactions import add_transaction, update_transaction, delete_transaction
 from app.services.budgets import (DEFAULT_ALLOCATION_CENTS, ensure_periods_initialized,
@@ -22,7 +22,8 @@ def test_period_boundaries_and_calendar_spans(db, monkeypatch):
     monkeypatch.setenv("BUDGET_ANCHOR_DATE", "2024-02-23")
     monkeypatch.setenv("BUDGET_TRACKING_START_DATE", "2024-02-23")
     add_category("Groceries")
-    initialize_budget_configuration()
+    from app.services.budgets import update_budget_settings
+    update_budget_settings(anchor_date=date(2024, 2, 23), tracking_start_date=date(2024, 2, 23))
     assert get_period_for_date(date(2024, 2, 23))["end_date"] == date(2024, 3, 8)
     assert get_period_for_date(date(2024, 3, 7))["start_date"] == date(2024, 2, 23)
     assert get_period_for_date(date(2024, 3, 8))["start_date"] == date(2024, 3, 8)
@@ -229,3 +230,110 @@ def test_unbudgeted_status_uses_period_snapshot_not_current_configuration(db):
     assert get_period_allocation(first, category_id) is None
     assert get_unbudgeted_expenses(first) == 2500
     assert get_period_funding_summary(first)["reconciliation_difference_cents"] == 0
+
+
+def test_disabled_category_keeps_envelope_and_reconciles(db):
+    from app.services.budgets import get_period_summary
+    hobbies = add_category("Hobbies")
+    first = ensure_periods_initialized(date(2026, 1, 3))[0]
+    add_transaction(2500, "First hobby", hobbies, date(2026, 1, 3))
+    assert get_category_remaining(hobbies, first) == 7500
+    set_category_budget(hobbies, 10_000, active=False)
+    second = ensure_periods_initialized(date(2026, 1, 17))[-1]
+    add_transaction(1500, "Second hobby", hobbies, date(2026, 1, 17))
+    assert get_category_remaining(hobbies, second) == 6000
+    assert get_period_summary(second)["categories"][0]["remaining_cents"] == 6000
+    set_category_budget(hobbies, 10_000, active=True)
+    third = ensure_periods_initialized(date(2026, 1, 31))[-1]
+    assert get_category_remaining(hobbies, third) == 16_000
+    assert get_period_funding_summary(third)["reconciliation_difference_cents"] == 0
+    assert sum(row["remaining_cents"] for row in get_period_summary(third)["categories"]) == get_total_remaining_category_balances(third)
+
+
+def test_inactive_setup_preview_and_activation_are_explicit_and_idempotent(db, monkeypatch):
+    from app.services.budgets import (activate_budgeting, get_budget_status,
+        get_setup_preview, update_budget_settings)
+    from app.models import BudgetPeriod, BudgetAllocation
+    groceries = add_category("Groceries")
+    hobbies = add_category("Hobbies")
+    # Turn off the fixture's explicit test seeding before configuring the scenario.
+    update_budget_settings(opening_unallocated_cents=50_000)
+    set_category_budget(groceries, 10_000)
+    set_category_budget(hobbies, 10_000)
+    add_transaction(20_000, "Pay before setup", groceries, date(2026, 1, 1), "income")
+    monkeypatch.setattr("app.services.budgets._local_today", lambda settings: date(2026, 1, 2))
+    with db.begin() as session:
+        session.query(BudgetAllocation).delete()
+        session.query(BudgetPeriod).delete()
+        settings = session.get(BudgetSettings, 1)
+        settings.budget_status = "inactive"
+        settings.anchor_date = date(2026, 1, 2)
+        settings.tracking_start_date = date(2026, 1, 2)
+    assert ensure_periods_initialized(date(2026, 1, 2)) == []
+    with pytest.raises(ValueError, match="after budgeting is active"):
+        set_period_allocation(date(2026, 1, 2), groceries, 1000)
+    assert get_setup_preview()["history_included"] is False
+    assert get_setup_preview()["starting_funding_cents"] == 50_000
+    activate_budgeting()
+    activate_budgeting()
+    assert get_budget_status()["status"] == "active"
+    period = ensure_periods_initialized(date(2026, 1, 2))[0]
+    assert get_period_unallocated_balance(period) == 30_000
+    assert get_category_remaining(groceries, period) == 10_000
+    assert get_category_remaining(hobbies, period) == 10_000
+    with db() as session:
+        assert len(session.query(BudgetPeriod).all()) == 1
+        assert len(session.query(BudgetAllocation).all()) == 2
+
+
+def test_three_period_funding_and_disabled_category_acceptance(db, monkeypatch):
+    from app.services.budgets import activate_budgeting, get_period_summary
+    groceries = add_category("Groceries")
+    hobbies = add_category("Hobbies")
+    set_category_budget(groceries, 10_000)
+    set_category_budget(hobbies, 10_000)
+    update_budget_settings(opening_unallocated_cents=50_000)
+    monkeypatch.setattr("app.services.budgets._local_today", lambda settings: date(2026, 1, 2))
+    with db.begin() as session:
+        session.get(BudgetSettings, 1).budget_status = "inactive"
+    assert ensure_periods_initialized(date(2026, 1, 2)) == []
+    activate_budgeting()
+    first = ensure_periods_initialized(date(2026, 1, 2))[0]
+    assert get_period_unallocated_balance(first) == 30_000
+    assert (get_category_remaining(groceries, first), get_category_remaining(hobbies, first)) == (10_000, 10_000)
+    add_transaction(2500, "Hobby purchase", hobbies, date(2026, 1, 3))
+    add_transaction(20_000, "Paycheck", groceries, date(2026, 1, 4), "income")
+    monkeypatch.setattr("app.services.budgets._local_today", lambda settings: date(2026, 1, 16))
+    second = ensure_periods_initialized(date(2026, 1, 16))[-1]
+    assert (get_category_remaining(groceries, second), get_category_remaining(hobbies, second)) == (20_000, 17_500)
+    assert get_period_unallocated_balance(second) == 30_000
+    assert get_total_remaining_category_balances(second) == 37_500
+    assert get_period_funding_summary(second)["reconciliation_difference_cents"] == 0
+    set_category_budget(hobbies, 10_000, active=False)
+    monkeypatch.setattr("app.services.budgets._local_today", lambda settings: date(2026, 1, 30))
+    third = ensure_periods_initialized(date(2026, 1, 30))[-1]
+    assert (get_category_remaining(groceries, third), get_category_remaining(hobbies, third)) == (30_000, 17_500)
+    assert get_period_unallocated_balance(third) == 20_000
+    assert get_total_remaining_category_balances(third) == 47_500
+    summary = get_period_funding_summary(third)
+    assert summary["reconciliation_difference_cents"] == 0
+    assert summary["unallocated_cents"] + summary["total_remaining_category_balances_cents"] == 67_500
+    assert ensure_periods_initialized(date(2026, 1, 30)) == [first, second, third]
+
+
+def test_scheduled_budget_does_not_allocate_before_selected_date(db, monkeypatch):
+    from app.services.budgets import get_budget_status, schedule_budget_activation
+    category_id = add_category("Groceries")
+    set_category_budget(category_id, 10_000)
+    update_budget_settings(opening_unallocated_cents=25_000)
+    monkeypatch.setattr("app.services.budgets._local_today", lambda settings: date(2026, 1, 2))
+    with db.begin() as session:
+        session.get(BudgetSettings, 1).budget_status = "inactive"
+    schedule_budget_activation(date(2026, 1, 16))
+    assert get_budget_status()["status"] == "scheduled"
+    assert ensure_periods_initialized(date(2026, 1, 15)) == []
+    with db() as session:
+        assert session.query(BudgetPeriod).count() == 0
+    monkeypatch.setattr("app.services.budgets._local_today", lambda settings: date(2026, 1, 16))
+    period = ensure_periods_initialized(date(2026, 1, 16))
+    assert len(period) == 1 and period[0]["start_date"] == date(2026, 1, 16)

@@ -5,9 +5,8 @@ from pathlib import Path
 import sqlite3
 
 from sqlalchemy import delete, select
-from sqlalchemy.orm import sessionmaker
 
-from app.database import DB_PATH, SessionLocal, engine
+from app.database import DB_PATH, engine
 from app.models import (BudgetAllocation, BudgetPeriod, BudgetSettings,
                         Category, CategoryBudget, CategoryPreference,
                         ProcessedTelegramMessage, Transaction)
@@ -37,16 +36,45 @@ def backup_database(destination: str | Path | None = None, *, bind=engine) -> Pa
     return path
 
 
-def _session_factory(bind):
-    return SessionLocal if bind is engine else sessionmaker(bind=bind)
+def _locked_backup_and_write(bind, backup_path, statements, inserts=()):
+    """Hold SQLite's cross-process reserved write lock across backup and reset."""
+    path = Path(backup_path).expanduser().resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    source_file = bind.url.database
+    if source_file and source_file != ":memory:" and path == Path(source_file).expanduser().resolve():
+        raise ValueError("Backup destination must be different from the live database")
+    if not source_file or source_file == ":memory:":
+        # In-memory SQLite has no other process or connection to coordinate.
+        backup_database(path, bind=bind)
+        with bind.begin() as source:
+            for statement, values in statements:
+                source.execute(statement, values or {})
+            for statement, values in inserts:
+                source.execute(statement, values)
+        return path
+    with bind.connect() as source:
+        source.exec_driver_sql("BEGIN IMMEDIATE")
+        try:
+            with closing(sqlite3.connect(source_file)) as snapshot_source, closing(sqlite3.connect(path)) as backup:
+                snapshot_source.backup(backup)
+                backup.commit()
+            for statement, values in statements:
+                source.execute(statement, values or {})
+            for statement, values in inserts:
+                source.execute(statement, values)
+            source.commit()
+        except Exception:
+            source.rollback()
+            raise
+    return path
 
 
-def _backup_before(operation: str, bind, backup_path: str | Path | None) -> Path:
-    if backup_path is None:
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-        database_file = _database_file(bind)
-        backup_path = database_file.with_name(f"{database_file.stem}.{operation}-{stamp}.sqlite3")
-    return backup_database(backup_path, bind=bind)
+def _backup_path(operation, bind, backup_path):
+    if backup_path is not None:
+        return backup_path
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    db = _database_file(bind)
+    return db.with_name(f"{db.stem}.{operation}-{stamp}.sqlite3")
 
 
 def reset_budget_history_and_configuration(*, bind=engine,
@@ -56,37 +84,27 @@ def reset_budget_history_and_configuration(*, bind=engine,
     Settings return to environment/default dates with a zero opening balance.
     Automatic $100 test defaults are disabled until explicitly configured.
     """
-    backup = _backup_before("before-budget-reset", bind, backup_path)
-    factory = _session_factory(bind)
+    backup_path = _backup_path("before-budget-reset", bind, backup_path)
     from app.services.budgets import _initial_values
-
-    with factory.begin() as session:
-        session.execute(delete(BudgetAllocation))
-        session.execute(delete(BudgetPeriod))
-        session.execute(delete(CategoryBudget))
-        session.execute(delete(BudgetSettings))
-        session.add(BudgetSettings(**_initial_values(auto_seed_defaults=False)))
-    return backup
+    values = _initial_values(auto_seed_defaults=False)
+    return _locked_backup_and_write(bind, backup_path, [
+        (delete(BudgetAllocation), None), (delete(BudgetPeriod), None),
+        (delete(CategoryBudget), None), (delete(BudgetSettings), None),
+    ], [(BudgetSettings.__table__.insert(), values)])
 
 
 def clear_transactions(*, bind=engine, backup_path: str | Path | None = None) -> Path:
     """Delete transactions and Telegram deduplication keys; preserve all budgets/categories."""
-    backup = _backup_before("before-transaction-clear", bind, backup_path)
-    factory = _session_factory(bind)
-    with factory.begin() as session:
-        session.execute(delete(ProcessedTelegramMessage))
-        session.execute(delete(Transaction))
-    return backup
+    backup_path = _backup_path("before-transaction-clear", bind, backup_path)
+    return _locked_backup_and_write(bind, backup_path, [
+        (delete(ProcessedTelegramMessage), None), (delete(Transaction), None)])
 
 
 def clear_category_preferences(*, bind=engine,
                                backup_path: str | Path | None = None) -> Path:
     """Delete learned category preferences only."""
-    backup = _backup_before("before-preference-clear", bind, backup_path)
-    factory = _session_factory(bind)
-    with factory.begin() as session:
-        session.execute(delete(CategoryPreference))
-    return backup
+    backup_path = _backup_path("before-preference-clear", bind, backup_path)
+    return _locked_backup_and_write(bind, backup_path, [(delete(CategoryPreference), None)])
 
 
 def factory_reset(*, bind=engine, backup_path: str | Path | None = None) -> Path:
@@ -96,40 +114,16 @@ def factory_reset(*, bind=engine, backup_path: str | Path | None = None) -> Path
     Budget dates reset from environment/defaults, opening funds return to zero,
     and automatic testing allocations remain disabled after application startup.
     """
-    backup = _backup_before("before-factory-reset", bind, backup_path)
-    factory = _session_factory(bind)
+    backup_path = _backup_path("before-factory-reset", bind, backup_path)
     from app.services.budgets import _initial_values
     from app.services.categories import CATEGORY_DESCRIPTIONS
 
-    with factory.begin() as session:
-        session.execute(delete(ProcessedTelegramMessage))
-        session.execute(delete(Transaction))
-        session.execute(delete(CategoryPreference))
-        session.execute(delete(BudgetAllocation))
-        session.execute(delete(BudgetPeriod))
-        session.execute(delete(CategoryBudget))
-        session.execute(delete(BudgetSettings))
-
-        system_names = {"income", "uncategorized"}
-        categories = session.scalars(select(Category)).all()
-        kept = {}
-        for category in categories:
-            key = category.name.casefold()
-            if key not in system_names:
-                session.delete(category)
-                continue
-            canonical = "Income" if key == "income" else "Uncategorized"
-            if canonical in kept:
-                session.delete(category)
-                continue
-            category.name = canonical
-            category.description = CATEGORY_DESCRIPTIONS[canonical]
-            category.color = "#64748b"
-            kept[canonical] = category
-        session.flush()
-        for name in ("Income", "Uncategorized"):
-            if name not in kept:
-                session.add(Category(name=name, description=CATEGORY_DESCRIPTIONS[name],
-                                     color="#64748b"))
-        session.add(BudgetSettings(**_initial_values(auto_seed_defaults=False)))
-    return backup
+    statements = [(delete(ProcessedTelegramMessage), None), (delete(Transaction), None),
+        (delete(CategoryPreference), None), (delete(BudgetAllocation), None),
+        (delete(BudgetPeriod), None), (delete(CategoryBudget), None), (delete(BudgetSettings), None),
+        (delete(Category), None)]
+    inserts = [(Category.__table__.insert(), {"name": name,
+        "description": CATEGORY_DESCRIPTIONS[name], "color": "#64748b", "archived": False})
+        for name in ("Income", "Uncategorized")]
+    inserts.append((BudgetSettings.__table__.insert(), _initial_values(auto_seed_defaults=False)))
+    return _locked_backup_and_write(bind, backup_path, statements, inserts)

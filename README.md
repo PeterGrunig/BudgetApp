@@ -41,7 +41,13 @@ uv run uvicorn app.web.server:app --reload
 
 Open `http://127.0.0.1:8000`. Uvicorn binds to localhost by default, and the dashboard is intended for local use. Remote access and deployment security must be configured before Raspberry Pi deployment; do not expose this development server directly to the internet.
 
-The dashboard provides monthly totals and charts, transaction search and editing, category settings, and remembered category preferences. Budgets and recurring transactions are placeholders in this iteration.
+The dashboard provides monthly totals and charts, transaction search and editing, category settings, and remembered category preferences. The biweekly budget engine supports rollover, category envelopes, an income-funded unallocated envelope, setup previews, and Telegram budget summaries. Recurring transactions are not implemented.
+
+## Budget setup
+
+Budgeting remains inactive until explicitly activated. Configure optional `BUDGET_ANCHOR_DATE`, `BUDGET_TRACKING_START_DATE`, and `BUDGET_TIMEZONE` values, set category defaults and opening funds through the budget service, review `get_setup_preview()`, then call `activate_budgeting()` or `schedule_budget_activation(date)` from an application setup tool. Normal startup does not create test allocations or budget periods. See [the budgeting service guide](docs/biweekly-budgeting.md) for the funding policy and service interfaces.
+
+Deleting a category with transactions or budget history archives it and preserves its financial records. Categories without financial history are removed. Archived categories can be restored from Settings.
 
 Run the automated tests with:
 

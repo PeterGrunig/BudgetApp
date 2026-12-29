@@ -32,19 +32,21 @@ def initialize_database(bind=engine) -> None:
     from app import models  # noqa: F401
 
     inspector = inspect(bind)
-    has_categories = "categories" in inspector.get_table_names()
-    needs_category_migration = has_categories and "description" not in {
-        column["name"] for column in inspector.get_columns("categories")
-    }
     current_tables = set(inspector.get_table_names())
+    has_categories = "categories" in inspector.get_table_names()
+    category_columns = {column["name"] for column in inspector.get_columns("categories")} if has_categories else set()
+    needs_category_migration = has_categories and not {"description", "archived"}.issubset(category_columns)
+    transaction_columns = ({column["name"] for column in inspector.get_columns("transactions")}
+                           if "transactions" in current_tables else set())
+    needs_undo_migration = "transactions" in current_tables and "undo_token" not in transaction_columns
     budget_tables = {"budget_settings", "category_budgets", "budget_periods", "budget_allocations"}
     needs_budget_migration = has_categories and not budget_tables.issubset(current_tables)
     settings_columns = ({column["name"] for column in inspector.get_columns("budget_settings")}
                         if "budget_settings" in current_tables else set())
     needs_funding_migration = "budget_settings" in current_tables and not {
-        "opening_unallocated_cents", "auto_seed_defaults"
+        "opening_unallocated_cents", "auto_seed_defaults", "budget_status", "activation_include_history"
     }.issubset(settings_columns)
-    if (needs_category_migration or needs_budget_migration or needs_funding_migration) and bind is engine and DB_PATH.exists():
+    if (needs_category_migration or needs_undo_migration or needs_budget_migration or needs_funding_migration) and bind is engine and DB_PATH.exists():
         backup_path = DB_PATH.with_suffix(".before_biweekly_budget_migration.sqlite3")
         # sqlite3.Connection's context manager commits or rolls back, but does
         # not close the connection. Close both explicitly for Windows safety.
@@ -52,20 +54,36 @@ def initialize_database(bind=engine) -> None:
             source.backup(backup)
     Base.metadata.create_all(bind)
     columns = {column["name"] for column in inspect(bind).get_columns("categories")}
-    if "description" not in columns:
+    if "description" not in columns or "archived" not in columns:
         with bind.begin() as connection:
-            connection.execute(text("ALTER TABLE categories ADD COLUMN description TEXT NOT NULL DEFAULT ''"))
+            if "description" not in columns:
+                connection.execute(text("ALTER TABLE categories ADD COLUMN description TEXT NOT NULL DEFAULT ''"))
+            if "archived" not in columns:
+                connection.execute(text("ALTER TABLE categories ADD COLUMN archived BOOLEAN NOT NULL DEFAULT 0"))
+    if "transactions" in inspect(bind).get_table_names():
+        tx_columns = {column["name"] for column in inspect(bind).get_columns("transactions")}
+        if "undo_token" not in tx_columns:
+            with bind.begin() as connection:
+                connection.execute(text("ALTER TABLE transactions ADD COLUMN undo_token VARCHAR(32)"))
+                connection.execute(text("UPDATE transactions SET undo_token = lower(hex(randomblob(16))) WHERE undo_token IS NULL"))
+                connection.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_transactions_undo_token ON transactions (undo_token)"))
     if "budget_settings" in inspect(bind).get_table_names():
         settings_columns = {column["name"] for column in inspect(bind).get_columns("budget_settings")}
         with bind.begin() as connection:
             if "opening_unallocated_cents" not in settings_columns:
-                connection.execute(text(
-                    "ALTER TABLE budget_settings ADD COLUMN opening_unallocated_cents INTEGER NOT NULL DEFAULT 0"
-                ))
+                connection.execute(text("ALTER TABLE budget_settings ADD COLUMN opening_unallocated_cents INTEGER NOT NULL DEFAULT 0"))
             if "auto_seed_defaults" not in settings_columns:
-                connection.execute(text(
-                    "ALTER TABLE budget_settings ADD COLUMN auto_seed_defaults BOOLEAN NOT NULL DEFAULT 1"
-                ))
+                connection.execute(text("ALTER TABLE budget_settings ADD COLUMN auto_seed_defaults BOOLEAN NOT NULL DEFAULT 0"))
+            else:
+                # Earlier releases used this flag for implicit test budgets. Keep
+                # saved allocations but stop creating more during normal startup.
+                connection.execute(text("UPDATE budget_settings SET auto_seed_defaults = 0"))
+            if "budget_status" not in settings_columns:
+                connection.execute(text("ALTER TABLE budget_settings ADD COLUMN budget_status VARCHAR(16) NOT NULL DEFAULT 'inactive'"))
+                if "budget_periods" in inspect(bind).get_table_names():
+                    connection.execute(text("UPDATE budget_settings SET budget_status = 'active' WHERE EXISTS (SELECT 1 FROM budget_periods)"))
+            if "activation_include_history" not in settings_columns:
+                connection.execute(text("ALTER TABLE budget_settings ADD COLUMN activation_include_history BOOLEAN NOT NULL DEFAULT 0"))
     from app.services.categories import CATEGORY_DESCRIPTIONS
     with bind.begin() as connection:
         for name, description in CATEGORY_DESCRIPTIONS.items():

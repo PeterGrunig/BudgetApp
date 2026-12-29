@@ -2,6 +2,8 @@ from datetime import date
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from multiprocessing import Process, Queue
+from time import sleep
 
 from sqlalchemy import select
 
@@ -14,7 +16,18 @@ from app.services.data_management import (backup_database, clear_category_prefer
     clear_transactions, factory_reset, reset_budget_history_and_configuration)
 from app.services.budgets import (ensure_periods_initialized, get_category_budgets,
     initialize_budget_configuration)
-from app.services.transactions import add_transaction, add_transactions_once, get_transactions
+from app.services.transactions import (add_transaction, add_transactions_once, get_transactions,
+    get_transaction, delete_transaction_by_undo_token)
+
+
+def _reset_in_separate_process(database_path, backup_path, events):
+    from sqlalchemy import create_engine
+    from app.services.data_management import factory_reset
+    events.put("started")
+    engine = create_engine(f"sqlite:///{Path(database_path).as_posix()}")
+    factory_reset(bind=engine, backup_path=backup_path)
+    engine.dispose()
+    events.put("finished")
 
 
 def test_consistent_sqlite_backup_includes_current_rows(db):
@@ -120,3 +133,44 @@ def test_factory_reset_then_application_initialization_stays_clean(db):
         assert {item["name"] for item in get_categories()} == {
             "Income", "Uncategorized"}
         assert get_category_budgets() == []
+
+
+def test_factory_reset_does_not_make_old_undo_token_target_new_transaction(db):
+    engine = db.kw["bind"]
+    category_id = add_category("Hobbies")
+    old_id = add_transaction(500, "Old", category_id, date(2026, 1, 3))
+    old_token = get_transaction(old_id)["undo_token"]
+    with TemporaryDirectory(dir=Path.cwd()) as temporary_directory:
+        factory_reset(bind=engine, backup_path=Path(temporary_directory) / "reset.sqlite3")
+    new_category = add_category("Hobbies")
+    new_id = add_transaction(600, "New", new_category, date(2026, 1, 4))
+    assert new_id == old_id
+    assert delete_transaction_by_undo_token(old_token) is False
+    assert get_transaction(new_id)["description"] == "New"
+
+
+def test_factory_reset_waits_for_other_process_write_lock(db):
+    engine = db.kw["bind"]
+    database_path = engine.url.database
+    with TemporaryDirectory(dir=Path.cwd()) as temporary_directory:
+        backup_path = Path(temporary_directory) / "cross-process-reset.sqlite3"
+        events = Queue()
+        lock = sqlite3.connect(database_path, timeout=5)
+        lock.execute("BEGIN IMMEDIATE")
+        process = Process(target=_reset_in_separate_process,
+                          args=(database_path, str(backup_path), events))
+        process.start()
+        try:
+            assert events.get(timeout=5) == "started"
+            sleep(0.25)
+            assert process.is_alive()
+            lock.commit()
+            process.join(timeout=10)
+            assert process.exitcode == 0
+            assert events.get(timeout=2) == "finished"
+            assert backup_path.exists()
+        finally:
+            if process.is_alive():
+                process.terminate()
+                process.join(timeout=2)
+            lock.close()

@@ -53,7 +53,7 @@ async def test_categories_and_add(db, monkeypatch):
     monkeypatch.setattr(handlers, "add_transaction", lambda cents, desc, category, tx_date: 7)
     await handlers.add_command(update, make_context(("12.34", str(category_id), "Coffee", "shop")))
     assert "ID 7" in update.effective_message.reply_text.await_args.args[0]
-    assert update.effective_message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "undo:7"
+    assert update.effective_message.reply_text.await_args.kwargs["reply_markup"] is None
     assert handlers._amount_to_cents("0.01") == 1
     assert handlers._amount_to_cents("12.34") == 1234
     with pytest.raises(ValueError):
@@ -322,8 +322,9 @@ async def test_budget_and_undo_authorization_and_undo_action(db):
     assert get_transaction(transaction_id) is not None
 
     authorized = make_update()
+    token = get_transaction(transaction_id)["undo_token"]
     authorized.callback_query = SimpleNamespace(
-        data=f"undo:{transaction_id}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
+        data=f"undo:{token}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock(),
         message=SimpleNamespace(reply_markup=None),
     )
     await handlers.undo_callback(authorized, make_context())

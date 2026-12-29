@@ -21,7 +21,7 @@ DEFAULT_ALLOCATION_CENTS = 10_000
 TEST_ANCHOR_DATE = date(2027, 1, 1)
 
 
-def _initial_values(auto_seed_defaults: bool = True) -> dict:
+def _initial_values(auto_seed_defaults: bool = False) -> dict:
     anchor = date.fromisoformat(os.getenv("BUDGET_ANCHOR_DATE", TEST_ANCHOR_DATE.isoformat()))
     tracking = date.fromisoformat(os.getenv("BUDGET_TRACKING_START_DATE", anchor.isoformat()))
     timezone_name = os.getenv("BUDGET_TIMEZONE", "America/Denver")
@@ -29,7 +29,8 @@ def _initial_values(auto_seed_defaults: bool = True) -> dict:
     _timezone(timezone_name)
     return {"id": 1, "anchor_date": anchor, "tracking_start_date": tracking,
             "timezone_name": timezone_name, "period_days": PERIOD_DAYS,
-            "opening_unallocated_cents": 0, "auto_seed_defaults": auto_seed_defaults}
+            "opening_unallocated_cents": 0, "auto_seed_defaults": auto_seed_defaults,
+            "budget_status": "inactive", "activation_include_history": False}
 
 
 def _timezone(name: str):
@@ -51,27 +52,29 @@ def _settings_dict(settings: BudgetSettings) -> dict:
             "tracking_start_date": settings.tracking_start_date,
             "timezone_name": settings.timezone_name, "period_days": PERIOD_DAYS,
             "opening_unallocated_cents": settings.opening_unallocated_cents,
-            "auto_seed_defaults": settings.auto_seed_defaults}
+            "auto_seed_defaults": settings.auto_seed_defaults,
+            "budget_status": settings.budget_status,
+            "activation_include_history": settings.activation_include_history}
 
 
 def initialize_budget_configuration(bind=engine, seed_defaults: bool | None = None) -> dict:
-    """Create settings and, while enabled, $100 defaults without overwriting values."""
+    """Ensure setup settings exist. Default allocations are never seeded implicitly."""
     factory = SessionLocal if bind is engine else sessionmaker(bind=bind)
     with factory.begin() as session:
         if session.get(BudgetSettings, 1) is None:
-            initial = _initial_values(auto_seed_defaults=True if seed_defaults is None else seed_defaults)
+            initial = _initial_values(auto_seed_defaults=False)
             session.execute(insert(BudgetSettings).values(**initial)
                             .on_conflict_do_nothing(index_elements=["id"]))
         settings = session.get(BudgetSettings, 1)
         if seed_defaults is not None:
             settings.auto_seed_defaults = seed_defaults
-        if settings.auto_seed_defaults:
-            for category_id, name in session.execute(select(Category.id, Category.name)).all():
-                if name.casefold() == "income":
-                    continue
-                session.execute(insert(CategoryBudget).values(category_id=category_id,
-                    allocation_cents=DEFAULT_ALLOCATION_CENTS, active=True)
-                    .on_conflict_do_nothing(index_elements=["category_id"]))
+        if seed_defaults is True:
+            for category_id, name in session.execute(select(Category.id, Category.name)
+                    .where(Category.archived.is_(False))).all():
+                if name.casefold() not in {"income", "uncategorized"}:
+                    session.execute(insert(CategoryBudget).values(category_id=category_id,
+                        allocation_cents=DEFAULT_ALLOCATION_CENTS, active=True)
+                        .on_conflict_do_nothing(index_elements=["category_id"]))
         return _settings_dict(settings)
 
 
@@ -161,9 +164,9 @@ def get_next_period(period: date | dict) -> dict:
 
 
 def get_category_budgets() -> list[dict]:
-    initialize_budget_configuration()
     with SessionLocal() as session:
         rows = session.execute(select(CategoryBudget, Category.name).join(Category)
+                                .where(Category.archived.is_(False))
                                 .order_by(Category.name)).all()
         return [{"id": budget.id, "category_id": budget.category_id, "category_name": name,
                  "allocation_cents": budget.allocation_cents, "active": budget.active}
@@ -175,7 +178,7 @@ def set_category_budget(category_id: int, allocation_cents: int, active: bool = 
         raise ValueError("Allocation cannot be negative")
     with SessionLocal.begin() as session:
         category = session.get(Category, category_id)
-        if category is None or category.name.casefold() == "income":
+        if category is None or category.name.casefold() == "income" or category.archived:
             raise ValueError("Unknown or non-expense category")
         budget = session.scalar(select(CategoryBudget).where(CategoryBudget.category_id == category_id))
         if budget is None:
@@ -195,11 +198,16 @@ def _ensure_period(session: Session, start: date) -> BudgetPeriod:
     # A period's allocations are a snapshot. Repeated initialization must not
     # add newly created/activated defaults to a historical period.
     if result.rowcount:
-        budgets = session.execute(select(CategoryBudget.category_id, CategoryBudget.allocation_cents)
-                                  .where(CategoryBudget.active.is_(True))).all()
-        for category_id, amount in budgets:
+        configured = session.execute(select(CategoryBudget.category_id, CategoryBudget.allocation_cents,
+                CategoryBudget.active).join(Category).where(
+                    Category.name.ilike("income") == False)).all()
+        previous_members = set(session.scalars(select(BudgetAllocation.category_id).join(BudgetPeriod)
+                .where(BudgetPeriod.start_date < start).distinct()).all())
+        for category_id, amount, active in configured:
+            if not active and category_id not in previous_members:
+                continue
             session.execute(insert(BudgetAllocation).values(period_id=period.id,
-                category_id=category_id, allocation_cents=amount)
+                category_id=category_id, allocation_cents=amount if active else 0)
                 .on_conflict_do_nothing(index_elements=["period_id", "category_id"]))
     return period
 
@@ -207,6 +215,19 @@ def _ensure_period(session: Session, start: date) -> BudgetPeriod:
 def ensure_periods_initialized(as_of: date | None = None) -> list[dict]:
     settings = get_budget_settings()
     today = as_of or _local_today(settings)
+    if settings["budget_status"] == "inactive":
+        return []
+    if settings["budget_status"] == "scheduled" and today < settings["tracking_start_date"]:
+        return []
+    if settings["budget_status"] == "scheduled":
+        preview = get_setup_preview(settings["activation_include_history"],
+                                    activation_date=settings["tracking_start_date"])
+        with SessionLocal.begin() as session:
+            row = session.get(BudgetSettings, 1)
+            if row.budget_status == "scheduled":
+                row.budget_status = "active"
+                row.opening_unallocated_cents = preview["starting_funding_cents"]
+        settings = get_budget_settings()
     if today < settings["tracking_start_date"]:
         return []
     target = _period_start(today, settings)
@@ -252,6 +273,8 @@ def set_period_allocation(period_start: date, category_id: int, allocation_cents
     if allocation_cents < 0:
         raise ValueError("Allocation cannot be negative")
     settings = get_budget_settings()
+    if settings["budget_status"] != "active":
+        raise ValueError("Period allocations can only be changed after budgeting is active")
     if period_start < settings["tracking_start_date"] or (period_start - settings["anchor_date"]).days % PERIOD_DAYS:
         raise ValueError("Period start must align with the configured 14-day schedule")
     with SessionLocal.begin() as session:
@@ -290,8 +313,8 @@ def _period_remaining_by_category(start: date) -> dict[int, int]:
         periods = session.scalars(select(BudgetPeriod).where(
             BudgetPeriod.start_date >= settings["tracking_start_date"],
             BudgetPeriod.start_date <= start).order_by(BudgetPeriod.start_date)).all()
-        category_ids = session.scalars(select(BudgetAllocation.category_id).where(
-            BudgetAllocation.period_id == target.id)).all()
+        category_ids = session.scalars(select(BudgetAllocation.category_id).join(BudgetPeriod)
+            .where(BudgetPeriod.start_date <= start).distinct()).all()
         result = {}
         for category_id in category_ids:
             rollover = 0
@@ -299,12 +322,10 @@ def _period_remaining_by_category(start: date) -> dict[int, int]:
                 allocation = session.scalar(select(BudgetAllocation.allocation_cents).where(
                     BudgetAllocation.period_id == period.id,
                     BudgetAllocation.category_id == category_id))
-                if allocation is None:
-                    continue
                 spent = session.scalar(select(func.coalesce(func.sum(Transaction.amount_cents), 0)).where(
                     Transaction.category_id == category_id, Transaction.type == "expense",
                     Transaction.date >= period.start_date, Transaction.date < period.end_date)) or 0
-                rollover = allocation + rollover - spent
+                rollover = (allocation or 0) + rollover - spent
             result[category_id] = rollover
         return result
 
@@ -323,7 +344,15 @@ def get_category_remaining(category_id: int, period: date | dict | int) -> int:
     start = _resolve_period_start(period)
     allocation = get_period_allocation(start, category_id)
     if allocation is None:
-        raise ValueError("Period allocation is not initialized")
+        # Once an envelope exists, a later period without a snapshot preserves it at zero allocation.
+        historical = _period_remaining_by_category(start - timedelta(days=PERIOD_DAYS)).get(category_id, 0) if start > get_budget_settings()["tracking_start_date"] else 0
+        with SessionLocal() as session:
+            existed = session.scalar(select(BudgetAllocation.id).join(BudgetPeriod).where(
+                BudgetAllocation.category_id == category_id, BudgetPeriod.start_date <= start).limit(1))
+        if not existed:
+            raise ValueError("Category has no budget envelope")
+        allocation = 0
+        return historical - get_category_spending(category_id, start)
     return allocation + get_category_rollover(category_id, start) - get_category_spending(category_id, start)
 
 
@@ -341,22 +370,101 @@ def get_period_summary(period: date | dict | int | None = None) -> dict:
     ensure_periods_initialized(as_of=start + timedelta(days=PERIOD_DAYS - 1))
     with SessionLocal() as session:
         row = session.scalar(select(BudgetPeriod).where(BudgetPeriod.start_date == start))
-        allocations = session.execute(select(BudgetAllocation, Category.name).join(Category).where(
-            BudgetAllocation.period_id == row.id).order_by(Category.name)).all()
+        pairs = session.execute(select(BudgetAllocation.category_id, Category.name)
+            .join(BudgetPeriod, BudgetPeriod.id == BudgetAllocation.period_id)
+            .join(Category, Category.id == BudgetAllocation.category_id)
+            .where(BudgetPeriod.start_date <= start).distinct()).all()
+        ids = [category_id for category_id, _ in pairs]
+        names = dict(pairs)
+        allocations = {category_id: session.scalar(select(BudgetAllocation).where(
+            BudgetAllocation.period_id == row.id, BudgetAllocation.category_id == category_id))
+            for category_id in ids}
     summaries = []
-    for allocation, name in allocations:
-        rollover = get_category_rollover(allocation.category_id, start)
-        spent = get_category_spending(allocation.category_id, start)
-        available = allocation.allocation_cents + rollover
+    for category_id in ids:
+        allocation = allocations[category_id]
+        name = names[category_id]
+        base = allocation.allocation_cents if allocation else 0
+        rollover = get_category_rollover(category_id, start)
+        spent = get_category_spending(category_id, start)
+        available = base + rollover
         remaining = available - spent
-        summaries.append({"category_id": allocation.category_id, "category_name": name,
+        summaries.append({"category_id": category_id, "category_name": name,
                           "period_start": start, "period_end": start + timedelta(days=PERIOD_DAYS),
-                          "base_allocation_cents": allocation.allocation_cents,
+                          "base_allocation_cents": base,
                           "rollover_cents": rollover, "available_cents": available,
                           "spending_cents": spent, "remaining_cents": remaining,
                           "over_budget": remaining < 0})
     return {"period": _period_dict(start, start + timedelta(days=PERIOD_DAYS), row.id),
             "categories": summaries}
+
+
+def get_local_today() -> date:
+    return _local_today(get_budget_settings())
+
+
+def get_budget_status() -> dict:
+    settings = get_budget_settings()
+    today = _local_today(settings)
+    if settings["budget_status"] == "active" and today >= settings["tracking_start_date"]:
+        next_payday = _period_start(today, settings) + timedelta(days=PERIOD_DAYS)
+    else:
+        next_payday = settings["tracking_start_date"] if settings["budget_status"] == "scheduled" else None
+    return {"status": settings["budget_status"], "start_date": settings["tracking_start_date"],
+            "next_payday": next_payday}
+
+
+def get_setup_preview(include_pre_activation_history: bool | None = None,
+                      activation_date: date | None = None) -> dict:
+    settings = get_budget_settings()
+    cutoff = activation_date or settings["tracking_start_date"]
+    with SessionLocal() as session:
+        totals = session.execute(select(
+            func.coalesce(func.sum(case((Transaction.type == "income", Transaction.amount_cents), else_=0)), 0),
+            func.coalesce(func.sum(case((Transaction.type == "expense", Transaction.amount_cents), else_=0)), 0),
+        ).where(Transaction.date < cutoff)).one()
+        planned = session.scalar(select(func.coalesce(func.sum(CategoryBudget.allocation_cents), 0))
+            .where(CategoryBudget.active.is_(True))) or 0
+    income, expenses = totals
+    include = include_pre_activation_history if include_pre_activation_history is not None else settings["opening_unallocated_cents"] == 0
+    history_net = income - expenses if include else 0
+    starting = settings["opening_unallocated_cents"] + history_net
+    return {"opening_unallocated_cents": settings["opening_unallocated_cents"],
+            "eligible_income_cents": income, "eligible_expenses_cents": expenses,
+            "history_included": include, "starting_funding_cents": starting,
+            "first_allocation_cents": planned, "remaining_unallocated_cents": starting - planned}
+
+
+def _activate(start_date: date, include_pre_activation_history: bool | None, scheduled: bool) -> dict:
+    settings = get_budget_settings()
+    today = _local_today(settings)
+    if scheduled and start_date < today:
+        raise ValueError("Scheduled start date must be today or later")
+    if not scheduled and start_date != today:
+        raise ValueError("Activation start date must be today; use scheduling for a future date")
+    _validate_period_dates(start_date, start_date)
+    preview = get_setup_preview(include_pre_activation_history, activation_date=start_date)
+    with SessionLocal.begin() as session:
+        row = session.get(BudgetSettings, 1)
+        if row.budget_status == "active":
+            return _settings_dict(row)
+        row.anchor_date = start_date
+        row.tracking_start_date = start_date
+        row.budget_status = "scheduled" if scheduled and start_date > today else "active"
+        row.activation_include_history = preview["history_included"]
+        if row.budget_status == "active":
+            row.opening_unallocated_cents = preview["starting_funding_cents"]
+            _ensure_period(session, start_date)
+    return get_budget_settings()
+
+
+def activate_budgeting(start_date: date | None = None,
+                       include_pre_activation_history: bool | None = None) -> dict:
+    return _activate(start_date or get_local_today(), include_pre_activation_history, False)
+
+
+def schedule_budget_activation(start_date: date,
+                               include_pre_activation_history: bool | None = None) -> dict:
+    return _activate(start_date, include_pre_activation_history, True)
 
 
 def get_budget_history(category_id: int | None = None,
@@ -420,14 +528,12 @@ def get_unbudgeted_expenses(period: date | dict | int | None = None) -> int:
     """Return expenses whose category had no allocation snapshot in this period."""
     _, row = _funding_period(period)
     with SessionLocal() as session:
+        enrolled = select(BudgetAllocation.id).join(BudgetPeriod).where(
+            BudgetAllocation.category_id == Transaction.category_id,
+            BudgetPeriod.start_date <= row.start_date).exists()
         amount = session.scalar(select(func.coalesce(func.sum(Transaction.amount_cents), 0))
-            .select_from(Transaction)
-            .outerjoin(BudgetAllocation, and_(
-                BudgetAllocation.period_id == row.id,
-                BudgetAllocation.category_id == Transaction.category_id,
-            ))
             .where(Transaction.type == "expense", Transaction.date >= row.start_date,
-                   Transaction.date < row.end_date, BudgetAllocation.id.is_(None)))
+                   Transaction.date < row.end_date, ~enrolled))
         return amount or 0
 
 
@@ -450,20 +556,18 @@ def _funding_history_through(period: date | dict | int | None = None) -> list[di
             .join(BudgetPeriod, BudgetPeriod.id == BudgetAllocation.period_id)
             .where(BudgetPeriod.start_date <= target.start_date)
             .group_by(BudgetAllocation.period_id)).all()
-        unbudgeted_rows = session.execute(select(BudgetPeriod.id,
-            func.coalesce(func.sum(Transaction.amount_cents), 0))
-            .join(Transaction, and_(Transaction.type == "expense",
-                Transaction.date >= BudgetPeriod.start_date,
-                Transaction.date < BudgetPeriod.end_date))
-            .outerjoin(BudgetAllocation, and_(BudgetAllocation.period_id == BudgetPeriod.id,
-                BudgetAllocation.category_id == Transaction.category_id))
-            .where(BudgetPeriod.start_date <= target.start_date,
-                   BudgetAllocation.id.is_(None))
-            .group_by(BudgetPeriod.id)).all()
+        unbudgeted_by_period = {}
+        for row in periods:
+            enrolled_ids = set(session.scalars(select(BudgetAllocation.category_id)
+                .join(BudgetPeriod).where(BudgetPeriod.start_date <= row.start_date)).all())
+            expense_rows = session.execute(select(Transaction.category_id, Transaction.amount_cents)
+                .where(Transaction.type == "expense", Transaction.date >= row.start_date,
+                       Transaction.date < row.end_date)).all()
+            unbudgeted_by_period[row.id] = sum(amount for category_id, amount in expense_rows
+                                               if category_id not in enrolled_ids)
 
     incomes = dict(income_rows)
     allocations_by_period = dict(allocation_rows)
-    unbudgeted_by_period = dict(unbudgeted_rows)
 
     running = settings["opening_unallocated_cents"]
     history = []
@@ -512,21 +616,7 @@ def get_funding_shortfall(period: date | dict | int | None = None) -> int:
 def get_total_remaining_category_balances(period: date | dict | int | None = None) -> int:
     """Sum category funds still held, including balances in now-inactive categories."""
     _, target = _funding_period(period)
-    with SessionLocal() as session:
-        allocations = session.scalar(select(func.coalesce(func.sum(BudgetAllocation.allocation_cents), 0))
-            .join(BudgetPeriod, BudgetPeriod.id == BudgetAllocation.period_id)
-            .where(BudgetPeriod.start_date <= target.start_date)) or 0
-        budgeted_expenses = session.scalar(select(func.coalesce(func.sum(Transaction.amount_cents), 0))
-            .select_from(BudgetAllocation)
-            .join(BudgetPeriod, BudgetPeriod.id == BudgetAllocation.period_id)
-            .join(Transaction, and_(
-                Transaction.category_id == BudgetAllocation.category_id,
-                Transaction.type == "expense",
-                Transaction.date >= BudgetPeriod.start_date,
-                Transaction.date < BudgetPeriod.end_date,
-            ))
-            .where(BudgetPeriod.start_date <= target.start_date)) or 0
-    return allocations - budgeted_expenses
+    return sum(_period_remaining_by_category(target.start_date).values())
 
 
 def get_period_funding_summary(period: date | dict | int | None = None) -> dict:

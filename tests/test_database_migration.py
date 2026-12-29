@@ -5,9 +5,9 @@ from app.database import initialize_database
 from app.models import Category, Transaction
 
 
-def test_category_description_migration_preserves_ids_and_transactions(monkeypatch):
+def test_category_description_migration_preserves_ids_and_transactions(monkeypatch, file_engine):
     monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
-    engine = create_engine("sqlite://")
+    engine = file_engine
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE categories (id INTEGER PRIMARY KEY, name VARCHAR(50) NOT NULL UNIQUE, color VARCHAR(7) NOT NULL DEFAULT '#64748b')"))
         connection.execute(text("CREATE TABLE transactions (id INTEGER PRIMARY KEY, category_id INTEGER NOT NULL, amount_cents INTEGER NOT NULL, description VARCHAR(255) NOT NULL, date DATE NOT NULL, type VARCHAR(10) NOT NULL, original_message TEXT, created_at DATETIME NOT NULL, FOREIGN KEY(category_id) REFERENCES categories(id))"))
@@ -25,12 +25,13 @@ def test_category_description_migration_preserves_ids_and_transactions(monkeypat
         assert categories[0].color == "#123456"
         assert transaction.amount_cents == 4500
         assert transaction.category_id == 17
+        assert len(transaction.undo_token) == 32
     engine.dispose()
 
 
-def test_migration_does_not_overwrite_custom_description(monkeypatch):
+def test_migration_does_not_overwrite_custom_description(monkeypatch, file_engine):
     monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
-    engine = create_engine("sqlite://")
+    engine = file_engine
     from app.database import Base
     Base.metadata.create_all(engine)
     with engine.begin() as connection:
@@ -42,9 +43,9 @@ def test_migration_does_not_overwrite_custom_description(monkeypatch):
     engine.dispose()
 
 
-def test_existing_budget_settings_gain_funding_fields(monkeypatch):
+def test_existing_budget_settings_gain_funding_fields(monkeypatch, file_engine):
     monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
-    engine = create_engine("sqlite://")
+    engine = file_engine
     with engine.begin() as connection:
         connection.execute(text("""
             CREATE TABLE budget_settings (
@@ -67,7 +68,7 @@ def test_existing_budget_settings_gain_funding_fields(monkeypatch):
             "SELECT opening_unallocated_cents, auto_seed_defaults FROM budget_settings WHERE id = 1"
         )).one()
     assert {"opening_unallocated_cents", "auto_seed_defaults"} <= columns
-    assert values == (0, 1)
+    assert values == (0, 0)
     engine.dispose()
 
 

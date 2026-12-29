@@ -49,6 +49,7 @@ def get_transaction(transaction_id: int) -> dict | None:
         if transaction:
             return {
                 "id": transaction.id,
+                "undo_token": transaction.undo_token,
                 "category_id": transaction.category_id,
                 "amount_cents": transaction.amount_cents,
                 "description": transaction.description,
@@ -75,6 +76,18 @@ def delete_transaction(transaction_id: int) -> bool:
             return False
 
 
+def delete_transaction_by_undo_token(undo_token: str) -> bool:
+    if len(undo_token) != 32:
+        return False
+    with SessionLocal() as session:
+        transaction = session.scalar(select(Transaction).where(Transaction.undo_token == undo_token))
+        if transaction is None:
+            return False
+        session.delete(transaction)
+        session.commit()
+        return True
+
+
 def get_transactions() -> list[dict]:
     with SessionLocal() as session:
         transactions = session.scalars(
@@ -84,6 +97,7 @@ def get_transactions() -> list[dict]:
         return [
             {
                 "id": tx.id,
+                "undo_token": tx.undo_token,
                 "category_id": tx.category_id,
                 "amount_cents": tx.amount_cents,
                 "description": tx.description,

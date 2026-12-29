@@ -1,4 +1,5 @@
 from datetime import date
+from app.models import BudgetSettings
 
 import pytest
 
@@ -11,7 +12,7 @@ from app.services.category_preferences import (get_category_preferences,
     set_category_preference)
 from app.services.transactions import (add_transaction, delete_transaction, get_monthly_total,
                                    get_spending_by_category, get_transaction,
-                                   get_transactions, get_transactions_by_month,
+                                   get_transactions, get_transactions_by_month, delete_transaction_by_undo_token,
                                    update_transaction)
 
 
@@ -29,7 +30,16 @@ def test_category_functions(db):
     assert get_category(cid) is None
 
 
-def test_delete_category_moves_transactions_preferences_and_budget_history(db):
+def test_category_creation_does_not_implicitly_configure_budget(db):
+    from app.services.budgets import update_budget_settings
+    update_budget_settings()
+    with db.begin() as session:
+        session.get(BudgetSettings, 1).auto_seed_defaults = False
+    cid = add_category("No default")
+    assert all(item["category_id"] != cid for item in get_category_budgets())
+
+
+def test_delete_category_archives_financial_history_without_rewriting(db):
     uncategorized_id = add_category("Uncategorized")
     food_id = add_category("Food")
     initialize_budget_configuration()
@@ -42,21 +52,17 @@ def test_delete_category_moves_transactions_preferences_and_budget_history(db):
 
     assert delete_category(food_id) is True
 
-    assert get_category(food_id) is None
-    assert get_transaction(transaction_id)["category_id"] == uncategorized_id
+    assert get_category(food_id)["name"] == "Food"
+    assert food_id not in {row["id"] for row in get_categories()}
+    assert get_transaction(transaction_id)["category_id"] == food_id
     assert get_category_preferences() == []
-    assert get_period_allocation(period, uncategorized_id) == 7000
-    assert get_category_remaining(uncategorized_id, period) == 4500
-    uncategorized_budget = next(
-        item for item in get_category_budgets()
-        if item["category_id"] == uncategorized_id
-    )
-    assert uncategorized_budget["allocation_cents"] == 13000
+    assert get_period_allocation(period, food_id) == 5000
+    assert get_category_remaining(food_id, period) == 2500
 
 
 def test_uncategorized_category_cannot_be_deleted(db):
     uncategorized_id = add_category("Uncategorized")
-    with pytest.raises(ValueError, match="cannot be deleted"):
+    with pytest.raises(ValueError, match="System categories"):
         delete_category(uncategorized_id)
 
 
@@ -75,6 +81,20 @@ def test_add_get_delete_transaction(db):
     assert delete_transaction(tid) is False
     assert get_transaction(tid) is None
     assert get_transactions() == []
+
+
+def test_undo_token_cannot_target_reused_transaction_id(db):
+    category_id = add_category("Food")
+    old_id = add_transaction(100, "Old purchase", category_id, date(2026, 1, 1))
+    old_token = get_transaction(old_id)["undo_token"]
+    assert len(old_token) == 32
+    assert delete_transaction_by_undo_token(old_token)
+    new_id = add_transaction(200, "New purchase", category_id, date(2026, 1, 2))
+    new_token = get_transaction(new_id)["undo_token"]
+    assert new_id == old_id  # SQLite may reuse an integer primary key.
+    assert new_token != old_token
+    assert delete_transaction_by_undo_token(old_token) is False
+    assert get_transaction(new_id)["description"] == "New purchase"
 
 
 @pytest.mark.parametrize("amount,category", [(0, 1), (100, 999)])

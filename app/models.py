@@ -1,6 +1,7 @@
 from datetime import date, datetime, timezone
+from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -15,12 +16,15 @@ class Category(Base):
     color: Mapped[str] = mapped_column(
         String(7), default="#64748b"
     )
+    archived: Mapped[bool] = mapped_column(default=False, server_default=false(), nullable=False)
 
 
 class Transaction(Base):
     __tablename__ = "transactions"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    undo_token: Mapped[str] = mapped_column(String(32), default=lambda: uuid4().hex,
+                                            unique=True, nullable=False)
 
     category_id: Mapped[int] = mapped_column(
         ForeignKey("categories.id")
@@ -71,7 +75,9 @@ class BudgetSettings(Base):
     timezone_name: Mapped[str] = mapped_column(String(64), default="America/Denver")
     period_days: Mapped[int] = mapped_column(default=14)
     opening_unallocated_cents: Mapped[int] = mapped_column(default=0)
-    auto_seed_defaults: Mapped[bool] = mapped_column(default=True)
+    auto_seed_defaults: Mapped[bool] = mapped_column(default=False)
+    budget_status: Mapped[str] = mapped_column(String(16), default="inactive", nullable=False)
+    activation_include_history: Mapped[bool] = mapped_column(default=False, nullable=False)
 
 
 class CategoryBudget(Base):
