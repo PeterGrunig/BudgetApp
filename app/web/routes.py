@@ -172,8 +172,10 @@ def update_category(category_id: int, name: str = Form(...), description: str = 
 def remove_category(category_id: int):
     try:
         deleted = category_service.delete_category(category_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except SQLAlchemyError as exc:
-        raise HTTPException(400, "Category is in use and cannot be deleted") from exc
+        raise HTTPException(400, "Category could not be deleted") from exc
     if not deleted:
         raise HTTPException(404, "Category not found")
     return RedirectResponse("/settings", status_code=303)

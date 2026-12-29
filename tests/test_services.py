@@ -4,6 +4,11 @@ import pytest
 
 from app.services.categories import (add_category, delete_category, get_categories,
                                  get_category, get_category_by_name, rename_category)
+from app.services.budgets import (ensure_periods_initialized, get_category_budgets,
+    get_category_remaining, get_period_allocation, initialize_budget_configuration,
+    set_category_budget, set_period_allocation)
+from app.services.category_preferences import (get_category_preferences,
+    set_category_preference)
 from app.services.transactions import (add_transaction, delete_transaction, get_monthly_total,
                                    get_spending_by_category, get_transaction,
                                    get_transactions, get_transactions_by_month,
@@ -22,6 +27,37 @@ def test_category_functions(db):
     assert delete_category(cid) is True
     assert delete_category(cid) is False
     assert get_category(cid) is None
+
+
+def test_delete_category_moves_transactions_preferences_and_budget_history(db):
+    uncategorized_id = add_category("Uncategorized")
+    food_id = add_category("Food")
+    initialize_budget_configuration()
+    period = ensure_periods_initialized(date(2026, 1, 3))[0]
+    set_category_budget(food_id, 3000)
+    set_period_allocation(period["start_date"], food_id, 5000)
+    set_period_allocation(period["start_date"], uncategorized_id, 2000)
+    transaction_id = add_transaction(2500, "Lunch", food_id, date(2026, 1, 3))
+    set_category_preference("lunch", food_id)
+
+    assert delete_category(food_id) is True
+
+    assert get_category(food_id) is None
+    assert get_transaction(transaction_id)["category_id"] == uncategorized_id
+    assert get_category_preferences() == []
+    assert get_period_allocation(period, uncategorized_id) == 7000
+    assert get_category_remaining(uncategorized_id, period) == 4500
+    uncategorized_budget = next(
+        item for item in get_category_budgets()
+        if item["category_id"] == uncategorized_id
+    )
+    assert uncategorized_budget["allocation_cents"] == 13000
+
+
+def test_uncategorized_category_cannot_be_deleted(db):
+    uncategorized_id = add_category("Uncategorized")
+    with pytest.raises(ValueError, match="cannot be deleted"):
+        delete_category(uncategorized_id)
 
 
 def test_add_get_delete_transaction(db):

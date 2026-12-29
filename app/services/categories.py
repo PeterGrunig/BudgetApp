@@ -1,6 +1,7 @@
 from app.database import SessionLocal
-from app.models import Transaction, Category
-from sqlalchemy import select
+from app.models import (BudgetAllocation, Category, CategoryBudget,
+                        CategoryPreference, Transaction)
+from sqlalchemy import delete, select, update
 
 
 CATEGORY_DESCRIPTIONS = {
@@ -89,16 +90,71 @@ def rename_category(category_id: int, name: str, description: str | None = None)
 
 
 def delete_category(category_id: int) -> bool:
-    with SessionLocal() as session:
+    """Delete a category without discarding its transactions or budget history.
+
+    Transactions and saved allocations move into Uncategorized. That reserved
+    category cannot itself be deleted.
+    """
+    with SessionLocal.begin() as session:
         category = session.scalar(
             select(Category).where(Category.id == category_id)
         )
-        if category:
-            session.delete(category)
-            session.commit()
-            return True
-        else:
+        if category is None:
             return False
+
+        if category.name.casefold() == "uncategorized":
+            raise ValueError("The Uncategorized category cannot be deleted")
+
+        uncategorized = session.scalar(
+            select(Category).where(Category.name.ilike("uncategorized"))
+        )
+        if uncategorized is None:
+            uncategorized = Category(
+                name="Uncategorized",
+                description=CATEGORY_DESCRIPTIONS["Uncategorized"],
+            )
+            session.add(uncategorized)
+            session.flush()
+
+        session.execute(update(Transaction).where(
+            Transaction.category_id == category_id
+        ).values(category_id=uncategorized.id))
+        session.execute(delete(CategoryPreference).where(
+            CategoryPreference.category_id == category_id
+        ))
+
+        source_budget = session.scalar(
+            select(CategoryBudget).where(CategoryBudget.category_id == category_id)
+        )
+        target_budget = session.scalar(
+            select(CategoryBudget).where(CategoryBudget.category_id == uncategorized.id)
+        )
+        if source_budget is not None:
+            if target_budget is None:
+                source_budget.category_id = uncategorized.id
+            else:
+                target_budget.allocation_cents += source_budget.allocation_cents
+                target_budget.active = target_budget.active or source_budget.active
+                session.delete(source_budget)
+
+        source_allocations = session.scalars(
+            select(BudgetAllocation).where(BudgetAllocation.category_id == category_id)
+        ).all()
+        for source_allocation in source_allocations:
+            target_allocation = session.scalar(
+                select(BudgetAllocation).where(
+                    BudgetAllocation.period_id == source_allocation.period_id,
+                    BudgetAllocation.category_id == uncategorized.id,
+                )
+            )
+            if target_allocation is None:
+                source_allocation.category_id = uncategorized.id
+            else:
+                target_allocation.allocation_cents += source_allocation.allocation_cents
+                session.delete(source_allocation)
+
+        session.delete(category)
+        return True
 
 
 def update_category_description(category_id: int, description: str) -> bool:

@@ -80,6 +80,10 @@ def test_settings_category_and_preference_management(db):
     deleted = client.post(f"/settings/preferences/{preference['id']}/delete",
         data={"csrf_token": token}, follow_redirects=False)
     assert deleted.status_code == 303
+    deleted_category = client.post(f"/settings/categories/{category['id']}/delete",
+        data={"csrf_token": token}, follow_redirects=False)
+    assert deleted_category.status_code == 303
+    assert all(item["id"] != category["id"] for item in get_categories())
 
 
 def test_invalid_amount_and_month_are_rejected(db):
