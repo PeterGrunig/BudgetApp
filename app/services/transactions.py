@@ -1,8 +1,7 @@
 from datetime import date
 from app.database import SessionLocal
 from app.models import Transaction, Category, ProcessedTelegramMessage
-from sqlalchemy import select
-from sqlalchemy import func
+from sqlalchemy import select, func
 
 
 def add_transaction(
@@ -95,6 +94,108 @@ def get_transactions() -> list[dict]:
             }
             for tx in transactions
         ]
+
+
+def list_transactions(year: int | None = None, month: int | None = None,
+                      category_id: int | None = None, transaction_type: str | None = None,
+                      search: str | None = None) -> list[dict]:
+    statement = select(Transaction, Category.name, Category.color).join(Category).order_by(
+        Transaction.date.desc(), Transaction.id.desc())
+    if year is not None and month is not None:
+        start = date(year, month, 1)
+        end = date(year + (month == 12), month % 12 + 1, 1)
+        statement = statement.where(Transaction.date >= start, Transaction.date < end)
+    if category_id is not None:
+        statement = statement.where(Transaction.category_id == category_id)
+    if transaction_type in {"expense", "income"}:
+        statement = statement.where(Transaction.type == transaction_type)
+    if search:
+        statement = statement.where(Transaction.description.ilike(f"%{search.strip()}%"))
+    with SessionLocal() as session:
+        rows = session.execute(statement).all()
+        return [{"id": tx.id, "category_id": tx.category_id, "category_name": name,
+                 "category_color": color, "amount_cents": tx.amount_cents,
+                 "description": tx.description, "date": tx.date.isoformat(),
+                 "type": tx.type, "original_message": tx.original_message}
+                for tx, name, color in rows]
+
+
+def get_monthly_summary(year: int, month: int) -> dict:
+    rows = list_transactions(year, month)
+    income = sum(row["amount_cents"] for row in rows if row["type"] == "income")
+    expenses = sum(row["amount_cents"] for row in rows if row["type"] == "expense")
+    category_totals: dict[str, dict] = {}
+    daily_totals: dict[str, int] = {}
+    for row in rows:
+        if row["type"] != "expense":
+            continue
+        category = category_totals.setdefault(row["category_name"],
+            {"id": row["category_id"], "name": row["category_name"],
+             "color": row["category_color"], "amount_cents": 0})
+        category["amount_cents"] += row["amount_cents"]
+        daily_totals[row["date"]] = daily_totals.get(row["date"], 0) + row["amount_cents"]
+    days_in_month = (date(year + (month == 12), month % 12 + 1, 1) - date(year, month, 1)).days
+    previous_year, previous_month = (year - 1, 12) if month == 1 else (year, month - 1)
+    previous_rows = list_transactions(previous_year, previous_month)
+    previous_income = sum(row["amount_cents"] for row in previous_rows if row["type"] == "income")
+    previous_expenses = sum(row["amount_cents"] for row in previous_rows if row["type"] == "expense")
+    previous_daily: dict[int, int] = {}
+    for row in previous_rows:
+        if row["type"] == "expense":
+            day = int(row["date"][-2:])
+            previous_daily[day] = previous_daily.get(day, 0) + row["amount_cents"]
+    current_daily = {int(day[-2:]): cents for day, cents in daily_totals.items()}
+    cumulative = []
+    current_sum = previous_sum = 0
+    for day in range(1, days_in_month + 1):
+        current_sum += current_daily.get(day, 0)
+        previous_sum += previous_daily.get(day, 0)
+        cumulative.append({"day": day, "current_cents": current_sum, "previous_cents": previous_sum})
+    trend_start_year, trend_start_month = year, month
+    for _ in range(5):
+        trend_start_year, trend_start_month = ((trend_start_year - 1, 12) if trend_start_month == 1
+                                                else (trend_start_year, trend_start_month - 1))
+    trends = []
+    for _ in range(6):
+        history = list_transactions(trend_start_year, trend_start_month)
+        trends.append((sum(row["amount_cents"] for row in history if row["type"] == "income"),
+                       sum(row["amount_cents"] for row in history if row["type"] == "expense")))
+        trend_start_year, trend_start_month = ((trend_start_year + 1, 1) if trend_start_month == 12
+                                                else (trend_start_year, trend_start_month + 1))
+    highest_day = max(daily_totals, key=daily_totals.get) if daily_totals else None
+    peak = max(daily_totals.values(), default=0)
+    calendar_days = []
+    for day in range(1, days_in_month + 1):
+        iso_day = date(year, month, day).isoformat()
+        cents = daily_totals.get(iso_day, 0)
+        level = min(4, (cents * 4 + peak - 1) // peak) if cents and peak else 0
+        calendar_days.append({"date": iso_day, "day": day, "amount_cents": cents, "level": level})
+    category_expenses = sum(item["amount_cents"] for item in category_totals.values())
+    for item in category_totals.values():
+        item["percentage"] = item["amount_cents"] * 100 / category_expenses if category_expenses else 0
+    active_days = [amount for amount in daily_totals.values() if amount]
+    categories_sorted = sorted(category_totals.values(), key=lambda item: item["amount_cents"], reverse=True)
+    return {"income_cents": income, "expense_cents": expenses,
+            "remaining_cents": income - expenses,
+            "savings_rate": ((income - expenses) / income * 100) if income > 0 else None,
+            "category_totals": categories_sorted,
+            "daily_totals": sorted(daily_totals.items()),
+            "calendar_days": calendar_days,
+            "calendar_leading_blanks": date(year, month, 1).weekday(),
+            "cumulative": cumulative,
+            "has_comparison_data": expenses > 0 or previous_expenses > 0,
+            "previous_income_cents": previous_income,
+            "previous_expense_cents": previous_expenses,
+            "expense_change_cents": expenses - previous_expenses,
+            "income_sparkline": [item[0] for item in trends],
+            "expense_sparkline": [item[1] for item in trends],
+            "transaction_count": len(rows),
+            "average_daily_cents": expenses // len(active_days) if active_days else 0,
+            "busiest_day": highest_day,
+            "busiest_day_amount": daily_totals.get(highest_day, 0) if highest_day else 0,
+            "top_category": categories_sorted[0] if categories_sorted else None,
+            "uncategorized_count": sum(1 for row in rows if row["category_name"].casefold() == "uncategorized"),
+            "recent_transactions": rows[:8]}
 
 
 def add_transactions_once(chat_id: int, message_id: int, rows: list[dict], original_message: str) -> list[int] | None:

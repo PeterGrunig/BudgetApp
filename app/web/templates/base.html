@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}BudgetApp{% endblock %}</title>
+  <link rel="stylesheet" href="/static/dashboard.css?v=20261228-2">
+  <script src="https://unpkg.com/htmx.org@2.0.4"></script>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.js"></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/">Budget<span>App</span></a>
+    <nav>
+      <a class="{% if page == 'overview' %}active{% endif %}" href="/"><i data-lucide="layout-dashboard"></i>Overview</a>
+      <a class="{% if page == 'transactions' %}active{% endif %}" href="/transactions"><i data-lucide="arrow-left-right"></i>Transactions</a>
+      <a href="/budgets"><i data-lucide="target"></i>Budgets <small>Coming soon</small></a>
+      <a href="/recurring"><i data-lucide="repeat-2"></i>Recurring <small>Coming soon</small></a>
+      <a class="{% if page == 'settings' %}active{% endif %}" href="/settings"><i data-lucide="settings-2"></i>Settings</a>
+    </nav>
+    <div class="sidebar-foot"><span>Private local dashboard</span><button class="theme-toggle" aria-label="Toggle theme" title="Toggle theme"><i data-lucide="moon"></i></button></div>
+  </aside>
+  <main class="main">{% block content %}{% endblock %}</main>
+  <script src="/static/theme.js"></script>
+  <script>if(window.lucide) lucide.createIcons();</script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

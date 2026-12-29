@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Transactions · BudgetApp{% endblock %}
+{% block content %}
+<header class="page-head"><div><p class="eyebrow">YOUR ACTIVITY</p><h1>Transactions</h1></div><a class="button" href="#new-transaction">＋ Add transaction</a></header>
+<section class="panel filters"><form method="get" action="/transactions" hx-get="/transactions" hx-target="#transaction-results" hx-push-url="true">
+  <label>Month <select name="month">{% for n in range(1,13) %}<option value="{{ n }}" {% if n == month %}selected{% endif %}>{{ ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][n] }}</option>{% endfor %}</select></label>
+  <label>Year <input type="number" name="year" value="{{ year }}" min="2000" max="2100"></label>
+  <label>Category <select name="category_id"><option value="">All categories</option>{% for category in categories %}<option value="{{ category.id }}" {% if category_id == category.id %}selected{% endif %}>{{ category.name }}</option>{% endfor %}</select></label>
+  <label>Type <select name="transaction_type"><option value="">All types</option><option value="expense" {% if transaction_type == 'expense' %}selected{% endif %}>Expense</option><option value="income" {% if transaction_type == 'income' %}selected{% endif %}>Income</option></select></label>
+  <label class="search-label">Search <input name="search" value="{{ search }}" placeholder="Description" hx-trigger="keyup changed delay:300ms"></label>
+  <button class="button secondary">Filter</button>
+</form></section>
+<section class="panel" id="transaction-results">{% include 'partials/transaction_rows.html' %}</section>
+<section class="panel form-panel" id="new-transaction"><div class="panel-heading"><div><h2>Add a transaction</h2><p>Amounts are stored as integer cents.</p></div></div>
+<form class="form-grid" method="post" action="/transactions"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Description<input name="description" maxlength="255" required></label>
+  <label>Amount<input name="amount" type="number" min="0.01" step="0.01" required></label>
+  <label>Category<select name="category_id" required>{% for category in categories %}<option value="{{ category.id }}">{{ category.name }}</option>{% endfor %}</select></label>
+  <label>Date<input name="transaction_date" type="date" value="{{ today }}" required></label>
+  <label>Type<select name="transaction_type"><option value="expense">Expense</option><option value="income">Income</option></select></label>
+  <button class="button">Save transaction</button>
+</form></section>
+{% endblock %}

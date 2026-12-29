@@ -1,4 +1,5 @@
 from pathlib import Path
+import sqlite3
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -15,6 +16,7 @@ engine = create_engine(f"sqlite:///{DB_PATH.as_posix()}")
 @event.listens_for(engine, "connect")
 def enable_foreign_keys(dbapi_connection, connection_record):
     dbapi_connection.execute("PRAGMA foreign_keys=ON")
+    dbapi_connection.execute("PRAGMA busy_timeout=5000")
 
 
 SessionLocal = sessionmaker(bind=engine)
@@ -28,6 +30,15 @@ def initialize_database(bind=engine) -> None:
     """Create new tables and add safe, non-destructive columns to existing tables."""
     from app import models  # noqa: F401
 
+    inspector = inspect(bind)
+    has_categories = "categories" in inspector.get_table_names()
+    needs_category_migration = has_categories and "description" not in {
+        column["name"] for column in inspector.get_columns("categories")
+    }
+    if needs_category_migration and bind is engine and DB_PATH.exists():
+        backup_path = DB_PATH.with_suffix(".before_dashboard_migration.sqlite3")
+        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(backup_path) as backup:
+            source.backup(backup)
     Base.metadata.create_all(bind)
     columns = {column["name"] for column in inspect(bind).get_columns("categories")}
     if "description" not in columns:
@@ -39,3 +50,5 @@ def initialize_database(bind=engine) -> None:
             connection.execute(text(
                 "UPDATE categories SET description = :description WHERE name = :name AND (description IS NULL OR trim(description) = '')"
             ), {"name": name, "description": description})
+    with bind.connect() as connection:
+        connection.execute(text("PRAGMA journal_mode=WAL"))

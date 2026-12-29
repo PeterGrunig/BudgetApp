@@ -99,6 +99,9 @@ async def test_natural_language_multiple_and_duplicate(db, monkeypatch):
     assert len(rows) == 2
     assert {row["category_id"] for row in rows} == {uncategorized}
     assert update.effective_message.reply_text.await_count == 1
+    confirmation = update.effective_message.reply_text.await_args.args[0]
+    assert "Expense: $1.00 — Tea (Uncategorized)" in confirmation
+    assert "Income: $2.00 — Refund (Uncategorized)" in confirmation
 
 
 @pytest.mark.asyncio

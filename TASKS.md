@@ -53,12 +53,14 @@
 
 ## Days 6–9 — Web dashboard (4 hours)
 
-- [ ] Set up FastAPI and Jinja2
-- [ ] Build transaction history page
-- [ ] Add spending breakdown charts
-- [ ] Add month selection
-- [ ] Implement transaction editing
-- [ ] Make dashboard mobile friendly
+- [x] Set up FastAPI and Jinja2
+- [x] Build transaction history page with filtering and CRUD
+- [x] Add spending breakdown and daily spending charts
+- [x] Add month selection and monthly income/expense summary
+- [x] Implement transaction editing and optional category preference learning
+- [x] Add category and remembered preference settings
+- [x] Make dashboard mobile friendly
+- [ ] Implement budgets and recurring transaction features
 
 ## Days 10–12 — Budgeting features (3 hours)
 

@@ -78,3 +78,19 @@ def test_monthly_queries(db):
     assert get_transactions_by_month(2026, 3) == []
     with pytest.raises(ValueError):
         get_transactions_by_month(2026, 13)
+
+
+def test_monthly_dashboard_summary(db):
+    from app.services.transactions import get_monthly_summary
+    food = add_category("Food", color="#123456")
+    add_transaction(800, "Lunch", food, date(2026, 2, 10))
+    add_transaction(5000, "Pay", food, date(2026, 2, 11), "income")
+    add_transaction(200, "Snack", food, date(2026, 2, 10))
+    summary = get_monthly_summary(2026, 2)
+    assert summary["income_cents"] == 5000
+    assert summary["expense_cents"] == 1000
+    assert summary["remaining_cents"] == 4000
+    assert summary["savings_rate"] == 80
+    assert summary["category_totals"][0]["amount_cents"] == 1000
+    assert summary["daily_totals"] == [("2026-02-10", 1000)]
+    assert get_monthly_summary(2026, 3)["savings_rate"] is None

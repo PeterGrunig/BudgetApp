@@ -19,9 +19,9 @@ CATEGORY_DESCRIPTIONS = {
 }
 
 
-def add_category(name: str, description: str | None = None) -> int:
+def add_category(name: str, description: str | None = None, color: str = "#64748b") -> int:
     with SessionLocal() as session:
-        category = Category(name=name, description=description or CATEGORY_DESCRIPTIONS.get(name, ""))
+        category = Category(name=name, description=description if description is not None else CATEGORY_DESCRIPTIONS.get(name, ""), color=color)
         session.add(category)
         session.commit()
         return category.id
@@ -107,5 +107,17 @@ def update_category_description(category_id: int, description: str) -> bool:
         if category is None:
             return False
         category.description = description.strip()
+        session.commit()
+        return True
+
+
+def update_category_color(category_id: int, color: str) -> bool:
+    if len(color) != 7 or not color.startswith("#") or any(c not in "0123456789abcdefABCDEF" for c in color[1:]):
+        raise ValueError("Invalid category color")
+    with SessionLocal() as session:
+        category = session.get(Category, category_id)
+        if category is None:
+            return False
+        category.color = color
         session.commit()
         return True

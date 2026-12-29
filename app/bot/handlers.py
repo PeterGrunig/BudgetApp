@@ -153,8 +153,15 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             logger.info("Skipped duplicate Telegram message")
             return
         logger.info("Saved %s transaction(s) from Telegram message", len(ids))
-        await message.reply_text("Recorded transaction" + ("s " if len(ids) != 1 else " ") +
-                                 ", ".join(f"#{transaction_id}" for transaction_id in ids) + ".")
+        category_names = {category["id"]: category["name"] for category in categories}
+        details = []
+        for transaction_id, row in zip(ids, rows):
+            cents = row["amount_cents"]
+            amount = f"${cents // 100}.{cents % 100:02d}"
+            kind = row["transaction_type"].title()
+            category_name = category_names[row["category_id"]]
+            details.append(f"#{transaction_id} {kind}: {amount} — {row['description']} ({category_name})")
+        await message.reply_text("Recorded:\n" + "\n".join(details))
     except Exception as exc:
         reason = getattr(exc, "orig", None)
         if reason is not None:
