@@ -51,6 +51,45 @@
 
 **Milestone:** Start using the bot for real purchases.
 
+### Raspberry Pi deployment readiness
+
+- [x] Move category details, colors, descriptions, archive/restore, and remembered preferences to a dedicated Categories page
+- [x] Keep Settings focused on data management and system status
+- [x] Add minimal web health and read-only database readiness endpoints
+- [x] Add Telegram heartbeat freshness reporting without paid API health calls
+- [x] Add a consistent SQLite backup command suitable for manual or systemd timer use
+- [x] Bind dashboard deployment instructions to localhost and document private Tailscale Serve access
+- [x] Preserve CSRF, origin checks, Telegram authorization, and destructive operation confirmations
+- [x] Add categories, status, health, readiness, and heartbeat regression tests
+
+### Pre-deployment reliability audit
+
+- [x] Run the full suite before changes and preserve the existing 80 regression tests
+- [x] Verify file-backed test database isolation, foreign keys, and SQLite busy timeout
+- [x] Test concurrent pay-period initialization and one-time allocation snapshots
+- [x] Test simultaneous dashboard-style and Telegram-style writes against the same SQLite file
+- [x] Run a fixed-seed mixed-operation sequence against an independent balance ledger
+- [x] Test Telegram multi-transaction save atomicity and duplicate protection
+- [x] Restore a realistic SQLite backup into a separate database and verify financial state and SQLite integrity
+- [x] Verify destructive operations stop when required backup creation fails
+- [x] Require CSRF-protected POST for backup creation/download; no data-management operation uses GET
+- [x] Document test commands and remaining reliability limitations
+- [ ] Add browser automation with Playwright when a browser runtime is available
+- [ ] Diagnose Telegram heartbeat reliability; Telegram messaging remains operational
+
+### Database backup management and recovery
+
+- [x] List private database backups with timestamp, size, and reason in Settings
+- [x] Add CSRF-protected backup creation and safe per-backup downloads
+- [x] Validate SQLite integrity, foreign keys, core schema, and current schema compatibility on a staged copy
+- [x] Support existing safe migrations during backup validation without modifying the selected backup
+- [x] Add offline restore preview and typed RESTORE confirmation
+- [x] Create a pre-restore safety backup and recover it if replacement or verification fails
+- [x] Restore through SQLite backup API with WAL checkpointing and connection-pool disposal
+- [x] Verify transaction, category, preference, budget, allocation, rollover, funding, dedupe, and Undo state after restoration
+- [x] Document stopped-service requirement and Raspberry Pi SD card recovery steps
+- [ ] Add online upload/restoration only if cross-process maintenance locking is implemented
+
 ## Days 6–9 — Web dashboard (4 hours)
 
 - [x] Set up FastAPI and Jinja2
@@ -68,7 +107,27 @@
 - [x] Snapshot per-period allocations and calculate positive or negative rollover from transactions
 - [x] Document payday, tracking start, timezone configuration, and budget service interfaces
 - [x] Add Telegram budget confirmations and `/budget` command with authorized Undo callbacks
-- [ ] Build budget dashboard views
+- [x] Build budget setup, activation, schedule preview, and active envelope dashboard
+- [x] Add historical period navigation, category and funding history, and read-only next-period preview
+- [x] Add period allocation overrides and future default allocation editing
+- [x] Add database export, budget reset, transaction clear, preference clear, and confirmed factory reset
+- [x] Verify reset backups, CSRF, local administrative access, and failed-backup behavior
+- [x] Fix expenses recorded before first envelope membership and activation-day income preview
+- [x] Use multiprocessing spawn for the cross-process reset lock regression
+
+## Phase 3B — Budget dashboard and data management
+
+- [x] Implement setup workflow for expense categories, default allocations, opening funds, and first allocation preview
+- [x] Add one Start Budgeting setup submission for immediate activation or future payday scheduling
+- [x] Display current, historical, and read-only future pay periods using budget services
+- [x] Show unallocated funding and category envelope reconciliation
+- [x] Add period overrides, future default changes, category history, and funding history
+- [x] Add safe Settings data export and destructive operations with confirmations and backups
+- [x] Add dashboard integration tests for setup, activation, read-only previews, resets, CSRF, and backup failures
+- [x] Simplify initial setup to one atomic start-or-schedule form with live allotment and funding preview
+- [x] Make positive biweekly allotments active automatically and zero allotments preserve accumulated balances
+- [x] Simplify active category budget cards and consolidate future allotment editing
+- [x] Add direct setup activation, future scheduling, exact 14-day next payday, current-period adjustment, and reconciliation regressions
 - [ ] Add recurring expenses
 - [ ] Add recurring income
 - [ ] Implement scheduled transaction generation

@@ -14,3 +14,9 @@ def test_database_service_round_trip(db):
     assert transaction["category_id"] == category_id
     assert transaction["amount_cents"] == 1550
     assert transaction["original_message"] == "15.50 lunch"
+
+
+def test_test_database_enables_foreign_keys_and_busy_timeout(db):
+    with db.kw["bind"].connect() as connection:
+        assert connection.exec_driver_sql("PRAGMA foreign_keys").scalar_one() == 1
+        assert connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one() == 5000

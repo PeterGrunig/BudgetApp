@@ -112,13 +112,18 @@ def get_transactions() -> list[dict]:
 
 def list_transactions(year: int | None = None, month: int | None = None,
                       category_id: int | None = None, transaction_type: str | None = None,
-                      search: str | None = None) -> list[dict]:
+                      search: str | None = None, start_date: date | None = None,
+                      end_date: date | None = None) -> list[dict]:
     statement = select(Transaction, Category.name, Category.color).join(Category).order_by(
         Transaction.date.desc(), Transaction.id.desc())
     if year is not None and month is not None:
         start = date(year, month, 1)
         end = date(year + (month == 12), month % 12 + 1, 1)
         statement = statement.where(Transaction.date >= start, Transaction.date < end)
+    if start_date is not None:
+        statement = statement.where(Transaction.date >= start_date)
+    if end_date is not None:
+        statement = statement.where(Transaction.date < end_date)
     if category_id is not None:
         statement = statement.where(Transaction.category_id == category_id)
     if transaction_type in {"expense", "income"}:

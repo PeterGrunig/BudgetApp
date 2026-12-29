@@ -1,4 +1,5 @@
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -22,6 +23,7 @@ async def lifespan(app: FastAPI):
 def create_app(initialize: bool = True) -> FastAPI:
     app = FastAPI(title="BudgetApp", lifespan=lifespan)
     app.state.initialize_database = initialize
+    app.state.started_at = time.monotonic()
     app.mount("/static", StaticFiles(directory=WEB_DIR / "static"), name="static")
     app.include_router(router)
     app.state.templates = Jinja2Templates(directory=WEB_DIR / "templates")
@@ -33,11 +35,22 @@ def create_app(initialize: bool = True) -> FastAPI:
         request.state.csrf_token = token
         response = await call_next(request)
         if request.cookies.get("budget_csrf") != token:
-            response.set_cookie("budget_csrf", token, httponly=False, samesite="strict", secure=False,
+            response.set_cookie("budget_csrf", token, httponly=False, samesite="strict",
+                                secure=request_is_https(request),
                                 path="/")
         return response
 
     return app
+
+
+def request_is_https(request: Request) -> bool:
+    """Honor forwarded HTTPS only from the local reverse proxy."""
+    peer = request.client.host if request.client else ""
+    if peer in {"127.0.0.1", "::1", "localhost"}:
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip().lower()
+        if forwarded in {"http", "https"}:
+            return forwarded == "https"
+    return request.url.scheme == "https"
 
 
 app = create_app()

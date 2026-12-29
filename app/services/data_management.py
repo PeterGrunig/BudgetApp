@@ -36,6 +36,17 @@ def backup_database(destination: str | Path | None = None, *, bind=engine) -> Pa
     return path
 
 
+def get_latest_backup(*, bind=engine) -> tuple[Path, datetime] | None:
+    """Find the most recently modified backup created by this service."""
+    database_file = _database_file(bind)
+    candidates = [path for path in database_file.parent.glob(f"{database_file.stem}.*.sqlite3")
+                  if path.is_file() and path != database_file]
+    if not candidates:
+        return None
+    latest = max(candidates, key=lambda path: path.stat().st_mtime)
+    return latest, datetime.fromtimestamp(latest.stat().st_mtime).astimezone()
+
+
 def _locked_backup_and_write(bind, backup_path, statements, inserts=()):
     """Hold SQLite's cross-process reserved write lock across backup and reset."""
     path = Path(backup_path).expanduser().resolve()

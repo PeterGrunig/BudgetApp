@@ -262,6 +262,24 @@ async def test_budget_failure_confirms_saved_transaction_without_duplicate(db, m
 
 
 @pytest.mark.asyncio
+async def test_database_write_failure_never_confirms_a_transaction(db, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+    from app.services.categories import add_category
+
+    category_id = add_category("Groceries")
+    add_category("Uncategorized")
+    update = message_with_text("Lunch")
+    monkeypatch.setattr(handlers, "parse_message", AsyncMock(return_value=parsed_expenses(
+        (2500, "Lunch", category_id, TEST_TODAY, "expense"))))
+    monkeypatch.setattr(handlers, "add_transactions_once", lambda *args: (_ for _ in ()).throw(
+        OperationalError("INSERT", {}, RuntimeError("database locked"))))
+    await handlers.handle_message(update, make_context())
+    response = update.effective_message.reply_text.await_args.args[0]
+    assert "process that message" in response
+    assert "Recorded:" not in response
+
+
+@pytest.mark.asyncio
 async def test_budget_command_and_case_insensitive_category(db):
     from app.services.categories import add_category
 

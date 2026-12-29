@@ -44,3 +44,15 @@ async def test_parse_message_incomplete_or_refusal(monkeypatch):
     monkeypatch.setenv("OPENAI_MODEL", "test-model")
     with pytest.raises(RuntimeError, match="incomplete"):
         await ai.parse_message("unknown", [], date(2026, 2, 11))
+
+
+@pytest.mark.asyncio
+async def test_parse_message_timeout_is_reported_without_exposing_request_data(monkeypatch):
+    call = AsyncMock(side_effect=TimeoutError("secret request payload"))
+    monkeypatch.setattr(ai, "AsyncOpenAI", lambda **kwargs: SimpleNamespace(
+        responses=SimpleNamespace(parse=call)))
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("OPENAI_MODEL", "test-model")
+    with pytest.raises(RuntimeError, match="AI request failed") as error:
+        await ai.parse_message("private grocery details", [], date(2026, 2, 11))
+    assert "secret request payload" not in str(error.value)
