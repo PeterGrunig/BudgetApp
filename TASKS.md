@@ -67,6 +67,7 @@
 - [x] Add database and service layer for configurable 14-day category budgets with rollover
 - [x] Snapshot per-period allocations and calculate positive or negative rollover from transactions
 - [x] Document payday, tracking start, timezone configuration, and budget service interfaces
+- [x] Add Telegram budget confirmations and `/budget` command with authorized Undo callbacks
 - [ ] Build budget dashboard views
 - [ ] Add recurring expenses
 - [ ] Add recurring income

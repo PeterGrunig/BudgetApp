@@ -2,10 +2,13 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 import logging
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from app.services.ai import parse_message
+from app.services.budgets import (get_budget_settings, get_category_budgets,
+                                  get_current_period, get_period_for_date,
+                                  get_period_summary)
 from app.services.categories import get_categories
 from app.services.category_preferences import get_category_preferences
 from app.services.transactions import add_transaction, add_transactions_once, delete_transaction, get_transactions
@@ -30,7 +33,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.effective_message.reply_text(
             "Available commands:\n/start — status\n/help — show commands\n/categories — list categories\n"
             "/add <amount> <category_id> <description> — record an expense\n"
-            "/recent — show the 10 most recent transactions\n/delete <transaction_id> — delete a transaction"
+            "/recent — show the 10 most recent transactions\n/delete <transaction_id> — delete a transaction\n"
+            "/budget [category] — show current biweekly budget balances"
         )
 
 
@@ -70,12 +74,23 @@ async def add_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not description:
         await update.effective_message.reply_text("Description cannot be empty.")
         return
+    transaction_date = date.today()
     try:
-        transaction_id = add_transaction(cents, description, category_id, date.today())
+        transaction_id = add_transaction(cents, description, category_id, transaction_date)
     except ValueError:
         await update.effective_message.reply_text("That category does not exist. Use /categories to see valid IDs.")
         return
-    await update.effective_message.reply_text(f"Expense recorded (transaction ID {transaction_id}).")
+    confirmation = f"Expense recorded (transaction ID {transaction_id})."
+    budget_lines = _budget_lines([{
+        "category_id": category_id,
+        "transaction_date": transaction_date,
+        "transaction_type": "expense",
+    }])
+    if budget_lines:
+        confirmation += "\n" + "\n".join(budget_lines)
+    await update.effective_message.reply_text(
+        confirmation, reply_markup=_undo_markup([transaction_id])
+    )
 
 
 async def recent_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -108,6 +123,214 @@ async def delete_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.effective_message.reply_text(f"Deleted transaction {transaction_id}.")
     else:
         await update.effective_message.reply_text("Transaction not found.")
+
+
+def _money(cents: int) -> str:
+    return f"${abs(cents) // 100}.{abs(cents) % 100:02d}"
+
+
+def _short_date(day: date) -> str:
+    return day.strftime("%b %d").replace(" 0", " ")
+
+
+def _long_date(day: date) -> str:
+    return day.strftime("%b %d, %Y").replace(" 0", " ")
+
+
+def _undo_markup(transaction_ids: list[int]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"Undo #{transaction_id}", callback_data=f"undo:{transaction_id}")]
+        for transaction_id in transaction_ids
+    ])
+
+
+def _budget_lines(rows: list[dict]) -> list[str]:
+    """Return concise post-commit balance lines, isolating lookup failures."""
+    expenses = [row for row in rows if row["transaction_type"] == "expense"]
+    if not expenses:
+        return []
+
+    try:
+        settings = get_budget_settings()
+    except Exception as exc:
+        logger.warning("Budget confirmation lookup failed: stage=settings error_type=%s",
+                       type(exc).__name__)
+        return ["Budget remaining is temporarily unavailable."]
+
+    before_tracking = [row for row in expenses
+                       if row["transaction_date"] < settings["tracking_start_date"]]
+    expenses = [row for row in expenses
+                if row["transaction_date"] >= settings["tracking_start_date"]]
+    lines = []
+    if before_tracking:
+        start_label = _long_date(settings["tracking_start_date"])
+        lines.append(f"Budget tracking starts {start_label}; this expense is before tracking.")
+    if not expenses:
+        return lines
+
+    grouped: dict[tuple[int, date], dict] = {}
+    for row in expenses:
+        try:
+            period_start = get_period_for_date(row["transaction_date"])["start_date"]
+        except Exception:
+            period_start = None
+        key = (row["category_id"], period_start)
+        grouped.setdefault(key, row)
+
+    try:
+        budgets = get_category_budgets()
+    except Exception as exc:
+        logger.warning("Budget confirmation lookup failed: stage=category budgets error_type=%s",
+                       type(exc).__name__)
+        return ["Budget remaining is temporarily unavailable."]
+
+    active_ids = {item["category_id"] for item in budgets if item["active"]}
+    relevant = [(key, row) for key, row in grouped.items() if key[0] in active_ids]
+    if not relevant:
+        return []
+
+    try:
+        current_period = get_current_period()
+    except Exception as exc:
+        logger.warning("Budget confirmation lookup failed: stage=current period error_type=%s",
+                       type(exc).__name__)
+        return ["Budget remaining is temporarily unavailable."]
+
+    summaries: dict[date, dict] = {}
+    failed_starts: set[date | None] = set()
+    for (category_id, period_start), row in relevant:
+        if period_start is None:
+            lines.append("Budget remaining is temporarily unavailable.")
+            continue
+        if period_start not in summaries and period_start not in failed_starts:
+            try:
+                summaries[period_start] = get_period_summary(period_start)
+            except Exception as exc:
+                failed_starts.add(period_start)
+                logger.warning("Budget confirmation lookup failed: stage=period summary error_type=%s",
+                               type(exc).__name__)
+        summary = summaries.get(period_start)
+        if summary is None:
+            lines.append("Budget remaining is temporarily unavailable.")
+            continue
+
+        item = next((entry for entry in summary["categories"]
+                     if entry["category_id"] == category_id), None)
+        # A category without an allocation snapshot in this pay period was not
+        # budgeted for that period, so retain the normal transaction confirmation.
+        if item is None:
+            continue
+        name = item["category_name"]
+        start = item["period_start"]
+        end = item["period_end"]
+        period_label = ""
+        if start < current_period["start_date"]:
+            period_label = f"Previous pay period ({_short_date(start)}–{_short_date(end - date.resolution)}): "
+        remaining = item["remaining_cents"]
+        if remaining < 0:
+            balance = f"{_money(remaining)} over budget in {name}."
+        else:
+            suffix = ", including rollover" if item["rollover_cents"] > 0 else ""
+            balance = f"{_money(remaining)} remaining in {name}{suffix}."
+        lines.append(period_label + balance)
+    return lines
+
+
+async def budget_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _authorized(update, context):
+        return
+    try:
+        settings = get_budget_settings()
+    except Exception as exc:
+        logger.warning("Budget command lookup failed: stage=settings error_type=%s", type(exc).__name__)
+        await update.effective_message.reply_text("Budget information is temporarily unavailable.")
+        return
+    today = date.today()
+    if today < settings["tracking_start_date"]:
+        await update.effective_message.reply_text(
+            f"Budget tracking starts {_long_date(settings['tracking_start_date'])}. "
+            "Current balances will be available then."
+        )
+        return
+    try:
+        summary = get_period_summary()
+        budgets = get_category_budgets()
+    except Exception as exc:
+        logger.warning("Budget command lookup failed: error_type=%s", type(exc).__name__)
+        await update.effective_message.reply_text("Budget information is temporarily unavailable.")
+        return
+
+    active_ids = {item["category_id"] for item in budgets if item["active"]}
+    rows = [item for item in summary["categories"] if item["category_id"] in active_ids]
+    period = summary["period"]
+    days_remaining = max(0, (period["end_date"] - today).days)
+    args = getattr(context, "args", [])
+    requested_name = " ".join(args).strip().casefold()
+    if requested_name:
+        match = next((item for item in rows if item["category_name"].casefold() == requested_name), None)
+        if match is None:
+            known = {item["category_name"].casefold() for item in budgets}
+            if requested_name not in known:
+                await update.effective_message.reply_text("Category not found. Use /categories to see category names.")
+            else:
+                await update.effective_message.reply_text("That category does not have an active budget.")
+            return
+        text = (f"{match['category_name']} budget ({_short_date(period['start_date'])}–"
+                f"{_short_date(period['end_date'] - date.resolution)})\n"
+                f"Base allocation: {_money(match['base_allocation_cents'])}\n"
+                f"Rollover: {_signed_money(match['rollover_cents'])}\n"
+                f"Total available: {_money(match['available_cents'])}\n"
+                f"Amount spent: {_money(match['spending_cents'])}\n"
+                f"{_remaining_text(match['remaining_cents'], match['category_name'])}")
+        await update.effective_message.reply_text(text)
+        return
+
+    lines = [f"Pay period: {_short_date(period['start_date'])}–{_short_date(period['end_date'] - date.resolution)}",
+             f"{days_remaining} day(s) until the next pay period"]
+    if rows:
+        for item in rows:
+            lines.append(_remaining_text(item["remaining_cents"], item["category_name"]))
+        lines.append(f"Total remaining: {_signed_money(sum(item['remaining_cents'] for item in rows))}")
+    else:
+        lines.append("No active category budgets.")
+    await update.effective_message.reply_text("\n".join(lines))
+
+
+def _signed_money(cents: int) -> str:
+    return ("-" if cents < 0 else "") + _money(cents)
+
+
+def _remaining_text(cents: int, category_name: str) -> str:
+    if cents < 0:
+        return f"{_money(cents)} over budget in {category_name}."
+    return f"{_money(cents)} remaining in {category_name}."
+
+
+async def undo_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not _authorized(update, context):
+        return
+    query = update.callback_query
+    if query is None or not query.data or not query.data.startswith("undo:"):
+        return
+    try:
+        transaction_id = int(query.data.split(":", 1)[1])
+    except ValueError:
+        await query.answer("Invalid undo request.", show_alert=True)
+        return
+    if delete_transaction(transaction_id):
+        await query.answer("Transaction removed.")
+        remaining_rows = []
+        markup = getattr(query.message, "reply_markup", None)
+        if markup is not None:
+            for button_row in markup.inline_keyboard:
+                filtered = [button for button in button_row if button.callback_data != query.data]
+                if filtered:
+                    remaining_rows.append(filtered)
+        await query.edit_message_reply_markup(
+            reply_markup=InlineKeyboardMarkup(remaining_rows) if remaining_rows else None
+        )
+    else:
+        await query.answer("Transaction was already removed.")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -161,7 +384,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             kind = row["transaction_type"].title()
             category_name = category_names[row["category_id"]]
             details.append(f"#{transaction_id} {kind}: {amount} — {row['description']} ({category_name})")
-        await message.reply_text("Recorded:\n" + "\n".join(details))
+        confirmation = "Recorded:\n" + "\n".join(details)
+        try:
+            budget_lines = _budget_lines(rows)
+        except Exception as exc:
+            logger.warning("Budget confirmation lookup failed: stage=confirmation error_type=%s",
+                           type(exc).__name__)
+            budget_lines = ["Budget remaining is temporarily unavailable."]
+        if budget_lines:
+            confirmation += "\n" + "\n".join(budget_lines)
+        await message.reply_text(confirmation, reply_markup=_undo_markup(ids))
     except Exception as exc:
         reason = getattr(exc, "orig", None)
         if reason is not None:
