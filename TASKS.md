@@ -64,7 +64,10 @@
 
 ## Days 10–12 — Budgeting features (3 hours)
 
-- [ ] Create monthly category budgets
+- [x] Add database and service layer for configurable 14-day category budgets with rollover
+- [x] Snapshot per-period allocations and calculate positive or negative rollover from transactions
+- [x] Document payday, tracking start, timezone configuration, and budget service interfaces
+- [ ] Build budget dashboard views
 - [ ] Add recurring expenses
 - [ ] Add recurring income
 - [ ] Implement scheduled transaction generation

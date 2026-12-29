@@ -1,5 +1,6 @@
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -35,9 +36,14 @@ def initialize_database(bind=engine) -> None:
     needs_category_migration = has_categories and "description" not in {
         column["name"] for column in inspector.get_columns("categories")
     }
-    if needs_category_migration and bind is engine and DB_PATH.exists():
-        backup_path = DB_PATH.with_suffix(".before_dashboard_migration.sqlite3")
-        with sqlite3.connect(DB_PATH) as source, sqlite3.connect(backup_path) as backup:
+    current_tables = set(inspector.get_table_names())
+    budget_tables = {"budget_settings", "category_budgets", "budget_periods", "budget_allocations"}
+    needs_budget_migration = has_categories and not budget_tables.issubset(current_tables)
+    if (needs_category_migration or needs_budget_migration) and bind is engine and DB_PATH.exists():
+        backup_path = DB_PATH.with_suffix(".before_biweekly_budget_migration.sqlite3")
+        # sqlite3.Connection's context manager commits or rolls back, but does
+        # not close the connection. Close both explicitly for Windows safety.
+        with closing(sqlite3.connect(DB_PATH)) as source, closing(sqlite3.connect(backup_path)) as backup:
             source.backup(backup)
     Base.metadata.create_all(bind)
     columns = {column["name"] for column in inspect(bind).get_columns("categories")}
@@ -52,3 +58,5 @@ def initialize_database(bind=engine) -> None:
             ), {"name": name, "description": description})
     with bind.connect() as connection:
         connection.execute(text("PRAGMA journal_mode=WAL"))
+    from app.services.budgets import initialize_budget_configuration
+    initialize_budget_configuration(bind=bind)

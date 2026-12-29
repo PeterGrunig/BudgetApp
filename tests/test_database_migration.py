@@ -5,7 +5,8 @@ from app.database import initialize_database
 from app.models import Category, Transaction
 
 
-def test_category_description_migration_preserves_ids_and_transactions():
+def test_category_description_migration_preserves_ids_and_transactions(monkeypatch):
+    monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
     engine = create_engine("sqlite://")
     with engine.begin() as connection:
         connection.execute(text("CREATE TABLE categories (id INTEGER PRIMARY KEY, name VARCHAR(50) NOT NULL UNIQUE, color VARCHAR(7) NOT NULL DEFAULT '#64748b')"))
@@ -27,7 +28,8 @@ def test_category_description_migration_preserves_ids_and_transactions():
     engine.dispose()
 
 
-def test_migration_does_not_overwrite_custom_description():
+def test_migration_does_not_overwrite_custom_description(monkeypatch):
+    monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
     engine = create_engine("sqlite://")
     from app.database import Base
     Base.metadata.create_all(engine)
@@ -38,3 +40,32 @@ def test_migration_does_not_overwrite_custom_description():
         category = session.scalar(select(Category).where(Category.name == "Groceries"))
         assert category.description == "My custom notes"
     engine.dispose()
+
+
+def test_budget_schema_migration_backs_up_existing_sqlite_database(monkeypatch):
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+
+    monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
+    with TemporaryDirectory(dir=Path.cwd()) as temporary_directory:
+        db_path = Path(temporary_directory) / "existing.sqlite3"
+        engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+        with engine.begin() as connection:
+            connection.execute(text("CREATE TABLE categories (id INTEGER PRIMARY KEY, name VARCHAR(50) NOT NULL UNIQUE, color VARCHAR(7) NOT NULL DEFAULT '#64748b')"))
+            connection.execute(text("INSERT INTO categories (id, name) VALUES (23, 'Groceries')"))
+        import app.database as database
+        monkeypatch.setattr(database, "engine", engine)
+        monkeypatch.setattr(database, "DB_PATH", db_path)
+        initialize_database(bind=engine)
+        backup = db_path.with_suffix(".before_biweekly_budget_migration.sqlite3")
+        assert backup.exists()
+        backup_engine = create_engine(f"sqlite:///{backup.as_posix()}")
+        with backup_engine.connect() as connection:
+            names = {row[0] for row in connection.execute(text("SELECT name FROM categories"))}
+            tables = {row[0] for row in connection.execute(text("SELECT name FROM sqlite_master WHERE type='table'"))}
+            assert "Groceries" in names
+            assert "budget_settings" not in tables
+        backup_engine.dispose()
+        with sessionmaker(bind=engine)() as session:
+            assert session.get(Category, 23).name == "Groceries"
+        engine.dispose()

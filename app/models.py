@@ -1,6 +1,6 @@
 from datetime import date, datetime, timezone
 
-from sqlalchemy import ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import CheckConstraint, ForeignKey, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -59,3 +59,45 @@ class CategoryPreference(Base):
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(timezone.utc),
                                                   onupdate=lambda: datetime.now(timezone.utc))
     category: Mapped[Category] = relationship()
+
+
+class BudgetSettings(Base):
+    __tablename__ = "budget_settings"
+    __table_args__ = (CheckConstraint("id = 1"), CheckConstraint("period_days = 14"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    anchor_date: Mapped[date]
+    tracking_start_date: Mapped[date]
+    timezone_name: Mapped[str] = mapped_column(String(64), default="America/Denver")
+    period_days: Mapped[int] = mapped_column(default=14)
+
+
+class CategoryBudget(Base):
+    __tablename__ = "category_budgets"
+    __table_args__ = (UniqueConstraint("category_id"), CheckConstraint("allocation_cents >= 0"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    allocation_cents: Mapped[int] = mapped_column(default=10000)
+    active: Mapped[bool] = mapped_column(default=True)
+    category: Mapped[Category] = relationship()
+
+
+class BudgetPeriod(Base):
+    __tablename__ = "budget_periods"
+    __table_args__ = (UniqueConstraint("start_date"),
+                      CheckConstraint("julianday(end_date) - julianday(start_date) = 14"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    start_date: Mapped[date]
+    end_date: Mapped[date]
+
+
+class BudgetAllocation(Base):
+    __tablename__ = "budget_allocations"
+    __table_args__ = (UniqueConstraint("period_id", "category_id"), CheckConstraint("allocation_cents >= 0"))
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    period_id: Mapped[int] = mapped_column(ForeignKey("budget_periods.id"))
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    allocation_cents: Mapped[int]
