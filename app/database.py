@@ -39,7 +39,12 @@ def initialize_database(bind=engine) -> None:
     current_tables = set(inspector.get_table_names())
     budget_tables = {"budget_settings", "category_budgets", "budget_periods", "budget_allocations"}
     needs_budget_migration = has_categories and not budget_tables.issubset(current_tables)
-    if (needs_category_migration or needs_budget_migration) and bind is engine and DB_PATH.exists():
+    settings_columns = ({column["name"] for column in inspector.get_columns("budget_settings")}
+                        if "budget_settings" in current_tables else set())
+    needs_funding_migration = "budget_settings" in current_tables and not {
+        "opening_unallocated_cents", "auto_seed_defaults"
+    }.issubset(settings_columns)
+    if (needs_category_migration or needs_budget_migration or needs_funding_migration) and bind is engine and DB_PATH.exists():
         backup_path = DB_PATH.with_suffix(".before_biweekly_budget_migration.sqlite3")
         # sqlite3.Connection's context manager commits or rolls back, but does
         # not close the connection. Close both explicitly for Windows safety.
@@ -50,6 +55,17 @@ def initialize_database(bind=engine) -> None:
     if "description" not in columns:
         with bind.begin() as connection:
             connection.execute(text("ALTER TABLE categories ADD COLUMN description TEXT NOT NULL DEFAULT ''"))
+    if "budget_settings" in inspect(bind).get_table_names():
+        settings_columns = {column["name"] for column in inspect(bind).get_columns("budget_settings")}
+        with bind.begin() as connection:
+            if "opening_unallocated_cents" not in settings_columns:
+                connection.execute(text(
+                    "ALTER TABLE budget_settings ADD COLUMN opening_unallocated_cents INTEGER NOT NULL DEFAULT 0"
+                ))
+            if "auto_seed_defaults" not in settings_columns:
+                connection.execute(text(
+                    "ALTER TABLE budget_settings ADD COLUMN auto_seed_defaults BOOLEAN NOT NULL DEFAULT 1"
+                ))
     from app.services.categories import CATEGORY_DESCRIPTIONS
     with bind.begin() as connection:
         for name, description in CATEGORY_DESCRIPTIONS.items():

@@ -82,7 +82,7 @@ def test_add_transaction_rejects_invalid_data(db, amount, category):
     if category != 999:
         add_category("Food")
     with pytest.raises(ValueError):
-        add_transaction(amount, "Bad", category, date.today())
+        add_transaction(amount, "Bad", category, date(2026, 2, 11))
 
 
 def test_update_transaction(db):

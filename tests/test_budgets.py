@@ -9,6 +9,10 @@ from app.services.transactions import add_transaction, update_transaction, delet
 from app.services.budgets import (DEFAULT_ALLOCATION_CENTS, ensure_periods_initialized,
     get_budget_history, get_budget_settings, get_category_budgets,
     get_category_remaining, get_category_rollover, get_category_spending,
+    get_funding_history, get_funding_shortfall, get_next_period_planned_allocation,
+    get_opening_unallocated_balance, get_period_funding_summary, get_period_income,
+    get_period_unallocated_balance, get_total_new_category_allocations,
+    get_total_remaining_category_balances, get_unbudgeted_expenses,
     get_current_period, get_next_period, get_period_allocation, get_period_for_date,
     get_period_summary, get_previous_period, initialize_budget_configuration,
     set_category_budget, set_period_allocation, update_budget_settings)
@@ -133,3 +137,95 @@ def test_settings_anchor_is_protected_after_periods_begin(db):
     with pytest.raises(ValueError, match="cannot change"):
         update_budget_settings(anchor_date=date(2026, 1, 16))
     assert get_budget_settings()["anchor_date"] == date(2026, 1, 2)
+
+
+def test_funding_envelope_reconciles_over_three_periods(db):
+    groceries = add_category("Groceries")
+    uncategorized = add_category("Uncategorized")
+    unbudgeted = add_category("Unbudgeted")
+    set_category_budget(uncategorized, DEFAULT_ALLOCATION_CENTS, active=False)
+    set_category_budget(unbudgeted, 6000, active=False)
+    first, second, third = ensure_periods_initialized(date(2026, 2, 11))
+
+    add_transaction(20000, "First paycheck", groceries, date(2026, 1, 3), "income")
+    add_transaction(30000, "Second paycheck", groceries, date(2026, 1, 10), "income")
+    add_transaction(2500, "Groceries one", groceries, date(2026, 1, 5))
+    add_transaction(1000, "Unbudgeted one", unbudgeted, date(2026, 1, 6))
+    add_transaction(20000, "Next paycheck", groceries, date(2026, 1, 20), "income")
+    add_transaction(9000, "Groceries two", groceries, date(2026, 1, 21))
+    add_transaction(500, "Unbudgeted two", unbudgeted, date(2026, 1, 22))
+    add_transaction(1000, "Groceries three", groceries, date(2026, 2, 1))
+    add_transaction(2000, "Unbudgeted three", unbudgeted, date(2026, 2, 2))
+
+    first_summary = get_period_funding_summary(first)
+    second_summary = get_period_funding_summary(second)
+    third_summary = get_period_funding_summary(third)
+    assert (first_summary["income_cents"], first_summary["new_category_allocations_cents"],
+            first_summary["unbudgeted_expenses_cents"], first_summary["unallocated_cents"]) == (
+                50000, 10000, 1000, 39000)
+    assert (second_summary["income_cents"], second_summary["new_category_allocations_cents"],
+            second_summary["unbudgeted_expenses_cents"], second_summary["unallocated_cents"]) == (
+                20000, 10000, 500, 48500)
+    assert (third_summary["income_cents"], third_summary["new_category_allocations_cents"],
+            third_summary["unbudgeted_expenses_cents"], third_summary["unallocated_cents"]) == (
+                0, 10000, 2000, 36500)
+    assert [item["reconciliation_difference_cents"] for item in
+            (first_summary, second_summary, third_summary)] == [0, 0, 0]
+    assert third_summary["total_remaining_category_balances_cents"] == 17500
+    assert third_summary["reconciliation_actual_cents"] == 54000
+    assert get_period_unallocated_balance(third) == 36500
+    assert get_period_income(first) == 50000
+    assert get_total_new_category_allocations(first) == 10000
+    assert get_unbudgeted_expenses(first) == 1000
+    assert get_total_remaining_category_balances(third) == 17500
+    assert get_funding_shortfall(third) == 0
+    assert get_opening_unallocated_balance() == 0
+    assert get_next_period_planned_allocation(third)["allocation_cents"] == 10000
+    assert get_current_period(date(2026, 2, 11))["start_date"] == third["start_date"]
+    assert get_funding_history(date(2026, 2, 11))[-1]["period"]["start_date"] == third["start_date"]
+    assert get_budget_history(today=date(2026, 2, 11))[-1]["period"]["start_date"] == third["start_date"]
+
+
+def test_opening_balance_shortfall_and_historical_corrections(db):
+    groceries = add_category("Groceries")
+    unbudgeted = add_category("Unbudgeted")
+    set_category_budget(unbudgeted, 0, active=False)
+    first, second = ensure_periods_initialized(date(2026, 1, 20))
+    update_budget_settings(opening_unallocated_cents=5000)
+    add_transaction(2000, "Pay", groceries, date(2026, 1, 3), "income")
+    purchase_id = add_transaction(10000, "Groceries", groceries, date(2026, 1, 4))
+    add_transaction(3000, "Other", unbudgeted, date(2026, 1, 5))
+
+    first_summary = get_period_funding_summary(first)
+    assert first_summary["previous_unallocated_cents"] == 5000
+    assert first_summary["unallocated_cents"] == -6000
+    assert first_summary["funding_shortfall_cents"] == 6000
+    assert first_summary["reconciliation_difference_cents"] == 0
+    assert get_funding_shortfall(first) == 6000
+
+    # A historical override reduces both the envelope deduction and category funds.
+    set_period_allocation(first["start_date"], groceries, 8000)
+    assert get_period_funding_summary(first)["reconciliation_difference_cents"] == 0
+    assert get_period_funding_summary(first)["unallocated_cents"] == -4000
+
+    # Editing/reassigning/deleting transactions changes historical funding dynamically.
+    assert update_transaction(purchase_id, amount_cents=5000)
+    assert get_period_funding_summary(first)["reconciliation_difference_cents"] == 0
+    assert update_transaction(purchase_id, category_id=unbudgeted)
+    moved = get_period_funding_summary(first)
+    assert moved["unbudgeted_expenses_cents"] == 8000
+    assert moved["reconciliation_difference_cents"] == 0
+    assert delete_transaction(purchase_id)
+    assert get_period_funding_summary(first)["reconciliation_difference_cents"] == 0
+    assert get_period_funding_summary(second)["reconciliation_difference_cents"] == 0
+
+
+def test_unbudgeted_status_uses_period_snapshot_not_current_configuration(db):
+    category_id = add_category("Special")
+    set_category_budget(category_id, 4000, active=False)
+    first = ensure_periods_initialized(date(2026, 1, 10))[0]
+    set_category_budget(category_id, 7000, active=True)
+    add_transaction(2500, "Before budget", category_id, date(2026, 1, 4))
+    assert get_period_allocation(first, category_id) is None
+    assert get_unbudgeted_expenses(first) == 2500
+    assert get_period_funding_summary(first)["reconciliation_difference_cents"] == 0

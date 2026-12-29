@@ -83,6 +83,14 @@
 - [ ] Test database backup and restore
 - [ ] Improve dashboard appearance
 
+## Phase 3A — Income funding and data management
+
+- [x] Add a derived income-funded unallocated envelope with historical allocation-aware spending
+- [x] Add opening funds, funding shortfalls, funding history, and financial reconciliation
+- [x] Add consistent SQLite backups and transactional reset/clear service operations
+- [x] Test three-period funding, historical corrections, missed periods, reset behavior, and fresh initialization
+- [x] Document funding and data-management service interfaces
+
 ## Future backlog (not part of version 1)
 
 - [ ] Add Apple Shortcuts for quick expense entry

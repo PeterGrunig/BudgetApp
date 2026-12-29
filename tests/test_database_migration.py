@@ -42,6 +42,35 @@ def test_migration_does_not_overwrite_custom_description(monkeypatch):
     engine.dispose()
 
 
+def test_existing_budget_settings_gain_funding_fields(monkeypatch):
+    monkeypatch.setenv("BUDGET_TIMEZONE", "UTC")
+    engine = create_engine("sqlite://")
+    with engine.begin() as connection:
+        connection.execute(text("""
+            CREATE TABLE budget_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                anchor_date DATE NOT NULL,
+                tracking_start_date DATE NOT NULL,
+                timezone_name VARCHAR(64) NOT NULL,
+                period_days INTEGER NOT NULL CHECK (period_days = 14)
+            )
+        """))
+        connection.execute(text("""INSERT INTO budget_settings
+            (id, anchor_date, tracking_start_date, timezone_name, period_days)
+            VALUES (1, '2026-01-02', '2026-01-02', 'UTC', 14)"""))
+
+    initialize_database(engine)
+
+    with engine.connect() as connection:
+        columns = {row[1] for row in connection.execute(text("PRAGMA table_info(budget_settings)"))}
+        values = connection.execute(text(
+            "SELECT opening_unallocated_cents, auto_seed_defaults FROM budget_settings WHERE id = 1"
+        )).one()
+    assert {"opening_unallocated_cents", "auto_seed_defaults"} <= columns
+    assert values == (0, 1)
+    engine.dispose()
+
+
 def test_budget_schema_migration_backs_up_existing_sqlite_database(monkeypatch):
     from pathlib import Path
     from tempfile import TemporaryDirectory

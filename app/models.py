@@ -70,6 +70,8 @@ class BudgetSettings(Base):
     tracking_start_date: Mapped[date]
     timezone_name: Mapped[str] = mapped_column(String(64), default="America/Denver")
     period_days: Mapped[int] = mapped_column(default=14)
+    opening_unallocated_cents: Mapped[int] = mapped_column(default=0)
+    auto_seed_defaults: Mapped[bool] = mapped_column(default=True)
 
 
 class CategoryBudget(Base):

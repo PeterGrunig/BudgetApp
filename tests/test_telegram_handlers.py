@@ -7,6 +7,13 @@ import pytest
 from app.bot import handlers
 from app.schemas import ParsedMessage, ParsedTransaction
 
+TEST_TODAY = date(2026, 2, 11)
+
+
+@pytest.fixture(autouse=True)
+def freeze_handler_date(monkeypatch):
+    monkeypatch.setattr(handlers, "_today", lambda: TEST_TODAY)
+
 
 def make_context(args=(), user_id=42):
     return SimpleNamespace(args=list(args), application=SimpleNamespace(bot_data={"authorized_user_id": user_id}))
@@ -86,9 +93,9 @@ async def test_natural_language_multiple_and_duplicate(db, monkeypatch):
     uncategorized = add_category("Uncategorized")
     parsed = ParsedMessage(transactions=[
         ParsedTransaction(amount_cents=100, description="Tea", category_id=uncategorized,
-                          transaction_date=date.today(), transaction_type="expense"),
+                          transaction_date=TEST_TODAY, transaction_type="expense"),
         ParsedTransaction(amount_cents=200, description="Refund", category_id=999,
-                          transaction_date=date.today(), transaction_type="income"),
+                          transaction_date=TEST_TODAY, transaction_type="income"),
     ])
     monkeypatch.setattr(handlers, "parse_message", AsyncMock(return_value=parsed))
     update = make_update()
@@ -122,7 +129,7 @@ async def test_missing_amount_clarifies_and_api_failure_is_safe(db, monkeypatch)
 
 def configure_budget_from_today():
     from app.services.budgets import update_budget_settings
-    today = date.today()
+    today = TEST_TODAY
     update_budget_settings(anchor_date=today, tracking_start_date=today)
     return today
 
@@ -149,7 +156,7 @@ async def test_expense_confirmation_includes_remaining_and_rollover(db, monkeypa
     from app.services.categories import add_category
     from app.services.transactions import add_transaction
 
-    today = date.today()
+    today = TEST_TODAY
     uncategorized_id = add_category("Uncategorized")
     hobby_id = add_category("Hobbies")
     # Give this category a prior pay period with $75 to roll forward.
@@ -200,7 +207,7 @@ async def test_income_no_budget_and_backdated_expense(db, monkeypatch):
     from app.services.budgets import set_category_budget, update_budget_settings
     from app.services.categories import add_category
 
-    today = date.today()
+    today = TEST_TODAY
     uncategorized_id = add_category("Uncategorized")
     income_id = add_category("Income")
     food_id = add_category("Food")
@@ -242,7 +249,7 @@ async def test_budget_failure_confirms_saved_transaction_without_duplicate(db, m
     add_category("Uncategorized")
     update = message_with_text("Lunch")
     monkeypatch.setattr(handlers, "parse_message", AsyncMock(return_value=parsed_expenses(
-        (1500, "Lunch", category_id, date.today(), "expense"))))
+        (1500, "Lunch", category_id, TEST_TODAY, "expense"))))
     monkeypatch.setattr(handlers, "get_category_budgets", lambda: (_ for _ in ()).throw(RuntimeError("private detail")))
 
     await handlers.handle_message(update, make_context())
@@ -279,13 +286,13 @@ async def test_future_tracking_start_is_reported_as_not_started(db, monkeypatch)
     from app.services.budgets import update_budget_settings
     from app.services.categories import add_category
 
-    tracking_start = date.today() + timedelta(days=1)
+    tracking_start = TEST_TODAY + timedelta(days=1)
     update_budget_settings(anchor_date=tracking_start, tracking_start_date=tracking_start)
     category_id = add_category("Food")
     add_category("Uncategorized")
     update = message_with_text("Lunch")
     monkeypatch.setattr(handlers, "parse_message", AsyncMock(return_value=parsed_expenses(
-        (1200, "Lunch", category_id, date.today(), "expense"))))
+        (1200, "Lunch", category_id, TEST_TODAY, "expense"))))
 
     await handlers.handle_message(update, make_context())
     confirmation = update.effective_message.reply_text.await_args.args[0]
@@ -303,7 +310,7 @@ async def test_budget_and_undo_authorization_and_undo_action(db):
     from app.services.transactions import add_transaction, get_transaction
 
     category_id = add_category("Food")
-    transaction_id = add_transaction(1200, "Lunch", category_id, date.today())
+    transaction_id = add_transaction(1200, "Lunch", category_id, TEST_TODAY)
     unauthorized = make_update(user_id=99)
     await handlers.budget_command(unauthorized, make_context(user_id=42))
     unauthorized.callback_query = SimpleNamespace(

@@ -93,5 +93,5 @@ def test_invalid_amount_and_month_are_rejected(db):
     page = client.get("/transactions")
     response = client.post("/transactions", data={"csrf_token": csrf_token(page.text),
         "description": "Meal", "amount": "1.999", "category_id": category_id,
-        "transaction_date": date.today().isoformat(), "transaction_type": "expense"})
+        "transaction_date": date(2026, 2, 11).isoformat(), "transaction_type": "expense"})
     assert response.status_code == 400

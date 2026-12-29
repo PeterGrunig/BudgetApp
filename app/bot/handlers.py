@@ -16,6 +16,10 @@ from app.services.transactions import add_transaction, add_transactions_once, de
 logger = logging.getLogger(__name__)
 
 
+def _today() -> date:
+    return date.today()
+
+
 def _authorized(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     user = update.effective_user
     chat = update.effective_chat
@@ -74,7 +78,7 @@ async def add_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
     if not description:
         await update.effective_message.reply_text("Description cannot be empty.")
         return
-    transaction_date = date.today()
+    transaction_date = _today()
     try:
         transaction_id = add_transaction(cents, description, category_id, transaction_date)
     except ValueError:
@@ -190,7 +194,7 @@ def _budget_lines(rows: list[dict]) -> list[str]:
         return []
 
     try:
-        current_period = get_current_period()
+        current_period = get_current_period(_today())
     except Exception as exc:
         logger.warning("Budget confirmation lookup failed: stage=current period error_type=%s",
                        type(exc).__name__)
@@ -245,7 +249,7 @@ async def budget_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         logger.warning("Budget command lookup failed: stage=settings error_type=%s", type(exc).__name__)
         await update.effective_message.reply_text("Budget information is temporarily unavailable.")
         return
-    today = date.today()
+    today = _today()
     if today < settings["tracking_start_date"]:
         await update.effective_message.reply_text(
             f"Budget tracking starts {_long_date(settings['tracking_start_date'])}. "
@@ -253,7 +257,8 @@ async def budget_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         )
         return
     try:
-        summary = get_period_summary()
+        period = get_current_period(today)
+        summary = get_period_summary(period)
         budgets = get_category_budgets()
     except Exception as exc:
         logger.warning("Budget command lookup failed: error_type=%s", type(exc).__name__)
@@ -348,7 +353,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             raise RuntimeError("No categories configured")
         stage = "AI parsing"
         preferences = get_category_preferences()
-        parsed = await parse_message(message.text, categories, date.today(), preferences)
+        parsed = await parse_message(message.text, categories, _today(), preferences)
         if parsed.clarification:
             await message.reply_text(parsed.clarification)
             return
